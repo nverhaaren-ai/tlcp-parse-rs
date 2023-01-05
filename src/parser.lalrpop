@@ -1,0 +1,48 @@
+use ast::{TypeExpr, Identifier, Expr};
+
+grammar;
+
+Identifier: String = {
+    r"[a-zA-Z_][a-zA-Z_0-9]*" => String::from(<>)
+};
+
+TypeExpr: Box<TypeExpr> = {
+    "Nat" => Box::new(TypeExpr::Nat),
+    "(" "Option" <TypeExpr> ")" => Box::new(TypeExpr::Option(<>)),
+    "(" "Ref" <TypeExpr> ")" => Box::new(TypeExpr::Ref(<>)),
+    "Unit" => Box::new(TypeExpr::Unit),
+    "(" <input:TypeExpr> "->" <output:TypeExpr> ")" => Box::new(TypeExpr::Unary{<>}),
+};
+
+pub Expr: Box<Expr> = {
+    <Identifier> => Box::new(Expr::Identifier(<>)),
+
+    "0" => Box::new(Expr::Zero),
+    "(" ")" => Box::new(Expr::Unit),
+    "(" "SOME" <Expr> ")" => Box::new(Expr::Some(<>)),
+    "(" "NONE" <TypeExpr> ")" => Box::new(TypeExpr::None(<>)),
+    "(" "ref" <Expr> ")" => Box::new(Expr::Ref(<>)),
+    ":-/" => Box::new(Expr::Exception),
+
+    "(" "++" <Expr> ")" => Box::new(Expr::Increment(<>)),
+    "(" "--" <Expr> ")" => Box::new(Expr::Decrement(<>)),
+    "(" "?" <Expr> ")" => Box::new(Expr::UnwrapOption(<>)),
+    "(" "!" <Expr> ")" => Box::new(Expr::ReadRef(<>)),
+    "(" ":=" <ref_:Expr> <value:Expr> ")" => Box::new(Expr::WriteRef{<>}),
+    "(" "|" <try_:Expr> <catch:Expr> ")" => Box::new(Expr::Catch{<>}),
+
+    "(" "ifz" <cond:Expr> <then:Expr> <else_:Expr> ")" => Box::new(Expr::Ifz{<>}),
+    "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:TypeExpr> <result:TypeExpr> "]" => Box::new(Expr::Let{<>}),
+    "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:TypeExpr> "}" => Box::new(Expr::Unary{<>}),
+    "(" "$" <Exprs> ")" => Box::new(Expr::Multi(<>)),
+
+    "(" <func:Expr> <arg:Expr> ")" => Box::new(Expr::Apply{<>}),
+};
+
+Exprs: Vec<Expr> = {
+    Expr => vec![<>],
+    <mut v:Exprs> <e:Expr> => {
+        v.push(*e);
+        v
+    },
+};

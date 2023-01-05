@@ -1,3 +1,7 @@
+extern crate core;
+
+pub mod ast;
+
 use logos::Logos;
 
 #[derive(Logos, Debug, PartialEq)]
@@ -93,7 +97,7 @@ enum Token {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // use super::*;
 
     // #[test]
     // fn it_works() {
