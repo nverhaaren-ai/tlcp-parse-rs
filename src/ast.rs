@@ -1,3 +1,6 @@
+use std::error::Error;
+use std::fmt::{Display, Formatter};
+
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum TypeExpr {
     Nat,
@@ -38,16 +41,53 @@ pub enum Expr {
     Apply{func: Box<Expr>, arg: Box<Expr>},  // (func arg)
 }
 
+#[derive(Eq, PartialEq, Clone, Debug)]
 pub enum ExpectedType {
     Exact(TypeExpr),
     Description(&'static str),
 }
 
+#[derive(Eq, PartialEq, Clone, Debug)]
 pub enum TypeError {
     UndefinedIdentifier(Identifier),
     RedefinedIdentifier(Identifier),
     TypeMismatch{expected: ExpectedType, actual: TypeExpr},
 }
+
+impl Display for Identifier {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Display for TypeExpr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nat => write!(f, "Nat"),
+            Self::Option(inner) => write!(f, "(Option {inner})"),
+            Self::Ref(inner) => write!(f, "(Ref {inner})"),
+            Self::Unit => write!(f, "Unit"),
+            Self::Unary {input, output} => write!(f, "({input} -> {output})"),
+        }
+    }
+}
+
+impl Display for TypeError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UndefinedIdentifier(id) => write!(
+                f, "type error: undefined identifier \"{id}\""),
+            Self::RedefinedIdentifier(id) => write!(
+                f, "type error: redefinition of identifier \"{id}\""),
+            Self::TypeMismatch {expected: ExpectedType::Exact(exact), actual} => write!(
+                f, "type error: expected {exact}, found {actual}"),
+            Self::TypeMismatch {expected: ExpectedType::Description(desc), actual} => write!(
+                f, "type error: expected a {desc}, found {actual}"),
+        }
+    }
+}
+
+impl Error for TypeError {}
 
 mod type_check {
     use std::collections::hash_map::Entry;
@@ -55,16 +95,17 @@ mod type_check {
     use super::*;
     use TypeError::*;
 
-    pub type ParseResult = Result<Option<TypeExpr>, TypeError>;
+    // None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
+    pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
     type Bindings = HashMap<Identifier, TypeExpr>;
 
     impl Expr {
-        pub fn compute_type(&self) -> ParseResult {
+        pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
             self.compute_type_impl(&mut bindings)
         }
 
-        fn unify(left: Option<TypeExpr>, right: Option<TypeExpr>) -> ParseResult {
+        fn unify(left: Option<TypeExpr>, right: Option<TypeExpr>) -> TypeCheckResult {
             match (left, right) {
                 (None, None) => Ok(None),
                 (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
@@ -76,7 +117,7 @@ mod type_check {
             }
         }
 
-        fn compute_type_impl(&self, bindings: &mut Bindings) -> ParseResult {
+        fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
             match self {
                 Expr::Identifier(ident) => Ok(Some(
                     bindings
