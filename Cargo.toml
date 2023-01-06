@@ -9,6 +9,10 @@ edition = "2021"
 lalrpop = "0.19.8"
 
 [dependencies]
+itertools = "0.10.5"
 logos = "0.12.1"
-lalrpop-util = "0.19.8"
 regex="1"
+
+[dependencies.lalrpop-util]
+version = "0.19.8"
+features = ["lexer"]

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt::{Display, Formatter, write};
+use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
 use crate::ast::{Expr, Identifier};
@@ -25,13 +25,13 @@ pub enum Value<'expr> {
     Exception,
 }
 
-impl Display for Unary {
+impl<'expr> Display for Unary<'expr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{{{} . {}}}", self.var, self.expr)
     }
 }
 
-impl Display for Value {
+impl Display for Value<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Nat(x) => write!(f, "{x}"),

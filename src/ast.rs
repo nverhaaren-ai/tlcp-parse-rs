@@ -1,5 +1,6 @@
 use std::error::Error;
-use std::fmt::{Display, Formatter, write};
+use std::fmt::{Display, Formatter};
+use itertools::Itertools;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum TypeExpr {
@@ -97,7 +98,7 @@ impl Display for Expr {
                 write!(f, "[{var}: {type_} <- {value} {result}]"),
             Self::Unary {var, type_, result} => write!(
                 f, "{{{var}: {type_} . {result}}}"),
-            Self::Multi(exprs) => write!(f, "($ {})", exprs.join(" ")),
+            Self::Multi(exprs) => write!(f, "($ {})", exprs.iter().join(" ")),
 
             Self::Apply {func, arg} => write!(f, "({func} {arg})"),
         }
@@ -164,7 +165,7 @@ mod type_check {
                     .compute_type_impl(bindings).map(|x| x.map(|inner_t|
                         TypeExpr::Option(Box::new(inner_t))
                 )),
-                Expr::None(inner_t) => Ok(Some(*inner_t.clone())),
+                Expr::None(inner_t) => Ok(Some(TypeExpr::Option(Box::clone(inner_t)))),
                 Expr::Ref(inner) => inner
                     .compute_type_impl(bindings).map(|x| x.map(|inner_t|
                         TypeExpr::Ref(Box::new(inner_t))

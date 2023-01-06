@@ -1,9 +1,9 @@
-use ast::{TypeExpr, Identifier, Expr};
+use crate::ast::{TypeExpr, Identifier, Expr};
 
 grammar;
 
-Identifier: String = {
-    r"[a-zA-Z_][a-zA-Z_0-9]*" => String::from(<>)
+Identifier: Identifier = {
+    r"[a-zA-Z_][a-zA-Z_0-9]*" => Identifier(String::from(<>))
 };
 
 TypeExpr: Box<TypeExpr> = {
@@ -11,7 +11,7 @@ TypeExpr: Box<TypeExpr> = {
     "(" "Option" <TypeExpr> ")" => Box::new(TypeExpr::Option(<>)),
     "(" "Ref" <TypeExpr> ")" => Box::new(TypeExpr::Ref(<>)),
     "Unit" => Box::new(TypeExpr::Unit),
-    "(" <input:TypeExpr> "->" <output:TypeExpr> ")" => Box::new(TypeExpr::Unary{<>}),
+    "(" <inp:TypeExpr> "->" <output:TypeExpr> ")" => Box::new(TypeExpr::Unary{input: inp, output}),
 };
 
 pub Expr: Box<Expr> = {
@@ -20,7 +20,7 @@ pub Expr: Box<Expr> = {
     "0" => Box::new(Expr::Zero),
     "(" ")" => Box::new(Expr::Unit),
     "(" "SOME" <Expr> ")" => Box::new(Expr::Some(<>)),
-    "(" "NONE" <TypeExpr> ")" => Box::new(TypeExpr::None(<>)),
+    "(" "NONE" <TypeExpr> ")" => Box::new(Expr::None(<>)),
     "(" "ref" <Expr> ")" => Box::new(Expr::Ref(<>)),
     ":-/" => Box::new(Expr::Exception),
 
@@ -32,15 +32,15 @@ pub Expr: Box<Expr> = {
     "(" "|" <try_:Expr> <catch:Expr> ")" => Box::new(Expr::Catch{<>}),
 
     "(" "ifz" <cond:Expr> <then:Expr> <else_:Expr> ")" => Box::new(Expr::Ifz{<>}),
-    "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:TypeExpr> <result:TypeExpr> "]" => Box::new(Expr::Let{<>}),
-    "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:TypeExpr> "}" => Box::new(Expr::Unary{<>}),
+    "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:Expr> <result:Expr> "]" => Box::new(Expr::Let{<>}),
+    "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:Expr> "}" => Box::new(Expr::Unary{<>}),
     "(" "$" <Exprs> ")" => Box::new(Expr::Multi(<>)),
 
     "(" <func:Expr> <arg:Expr> ")" => Box::new(Expr::Apply{<>}),
 };
 
 Exprs: Vec<Expr> = {
-    Expr => vec![<>],
+    Expr => vec![*<>],
     <mut v:Exprs> <e:Expr> => {
         v.push(*e);
         v

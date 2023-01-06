@@ -3,6 +3,10 @@ extern crate core;
 pub mod ast;
 pub mod value;
 
+#[macro_use] extern crate lalrpop_util;
+
+lalrpop_mod!(pub parser);
+
 use logos::Logos;
 
 #[derive(Logos, Debug, PartialEq)]
@@ -98,6 +102,24 @@ enum Token {
 
 #[cfg(test)]
 mod tests {
+    use crate::ast::{Expr, TypeExpr};
+    use crate::value::Value;
+    use super::*;
+    #[test]
+    fn simple_parse() {
+        let expr: Expr = *parser::ExprParser::new()
+            .parse("(ifz (++ 0) (SOME ()) (NONE Unit))")
+            .unwrap();
+        let t = expr.compute_type().unwrap().unwrap();
+        println!("{t}");
+        assert_eq!(t, TypeExpr::Option(Box::new(TypeExpr::Unit)));
+        let v = (*expr.evaluate()).clone();
+        println!("{v}");
+        match v {
+            Value::Option(None) => (),
+            _ => panic!("Unexpected value {v:?}"),
+        }
+    }
     // use super::*;
 
     // #[test]
