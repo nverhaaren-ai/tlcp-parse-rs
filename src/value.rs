@@ -1,0 +1,202 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::{Display, Formatter, write};
+use std::mem;
+use std::rc::Rc;
+use crate::ast::{Expr, Identifier};
+
+pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
+
+#[derive(Debug, Clone)]
+pub struct Unary<'expr> {
+    var: &'expr Identifier,
+    expr: &'expr Expr,
+    bindings: Bindings<'expr>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum Value<'expr> {
+    Nat(u64),
+    Option(Option<Box<Value<'expr>>>),
+    Ref(Rc<RefCell<Value<'expr>>>),
+    #[default]
+    Unit,
+    Unary(Unary<'expr>),
+    Exception,
+}
+
+impl Display for Unary {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{{{} . {}}}", self.var, self.expr)
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Nat(x) => write!(f, "{x}"),
+            Self::Option(Some(val)) => write!(f, "(SOME {val})"),
+            Self::Option(None) => write!(f, "NONE"),
+            Self::Ref(cell) => write!(f, "(ref {})", cell.borrow()),
+            Self::Unit => write!(f, "()"),
+            Self::Unary(Unary{var, expr, bindings: _}) => write!(
+                f, "{{{var} . {expr}}}"),
+            Self::Exception => write!(f, ":-/"),
+        }
+    }
+}
+
+impl Expr {
+    pub fn evaluate(&self) -> Rc<Value> {
+        let mut bindings = Bindings::new();
+        self.evaluate_impl(&mut bindings)
+    }
+
+    fn map_inner<'expr, F>(mut v: Rc<Value<'expr>>, f: F) -> Rc<Value<'expr>>
+    where F: FnOnce(Value<'expr>) -> Value<'expr> {
+        match *v {
+            Value::Exception => v,
+            _ => {
+                let contents = Rc::make_mut(&mut v);
+                let inner_v = mem::take(contents);
+                *contents = f(inner_v);
+                v
+            }
+        }
+    }
+
+    fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
+        let error_msg = "internal error: type mismatch passed check";
+        match self {
+            Expr::Identifier(id) => {
+                bindings.get(id).expect(error_msg).clone()
+            },
+
+            Expr::Zero => Value::Nat(0).into(),
+            Expr::Unit => Value::Unit.into(),
+            Expr::Some(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| Value::Option(Some(v.into())))
+            },
+            Expr::None(_) => Value::Option(None).into(),
+            Expr::Ref(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| Value::Ref(Rc::new(v.into())))
+            },
+            Expr::Exception => Value::Exception.into(),
+
+            Expr::Increment(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| match v {
+                    Value::Nat(x) => Value::Nat(x.checked_add(1).expect("integer overflow")),
+                    _ => panic!("{error_msg}"),
+                })
+            },
+            Expr::Decrement(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| match v {
+                    Value::Nat(x) => Value::Nat(x.saturating_sub(1)),
+                    _ => panic!("{error_msg}"),
+                })
+            },
+            Expr::UnwrapOption(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| match v {
+                    Value::Option(Some(inner_v)) => *inner_v,
+                    Value::Option(None) => Value::Exception,
+                    _ => panic!("{error_msg}"),
+                })
+            },
+            Expr::ReadRef(inner) => {
+                let rc = inner.evaluate_impl(bindings);
+                Self::map_inner(rc, |v| match v {
+                    Value::Ref(cell) => cell.borrow().clone(),
+                    _ => panic!("{error_msg}"),
+                })
+            },
+            Expr::WriteRef {ref_, value} => {
+                let ref_v = ref_.evaluate_impl(bindings);
+                match &*ref_v {
+                    Value::Ref(cell) => {
+                        let value_v = value.evaluate_impl(bindings);
+                        Self::map_inner(value_v, |v| {
+                            cell.replace(v);
+                            Value::Unit
+                        })
+                    },
+                    Value::Exception => ref_v,
+                    _ => panic!("{error_msg}"),
+                }
+            },
+            Expr::Catch {try_, catch} => {
+                let try_v = try_.evaluate_impl(bindings);
+                match *try_v {
+                    Value::Exception => catch.evaluate_impl(bindings),
+                    _ => try_v,
+                }
+            },
+
+            Expr::Ifz {cond, then, else_} => {
+                let cond_v = cond.evaluate_impl(bindings);
+                match *cond_v {
+                    Value::Nat(0) => then.evaluate_impl(bindings),
+                    Value::Nat(_) => else_.evaluate_impl(bindings),
+                    Value::Exception => cond_v,
+                    _ => panic!("{error_msg}"),
+                }
+            },
+            Expr::Let {var, type_: _, value, result} => {
+                let value_v = value.evaluate_impl(bindings);
+                match *value_v {
+                    Value::Exception => value_v,
+                    _ => {
+                        assert!(bindings.insert(var.clone(), value_v).is_none(), "{error_msg}");
+                        let result_v = result.evaluate_impl(bindings);
+                        bindings.remove(var).expect(error_msg);
+                        result_v
+                    }
+                }
+            },
+            Expr::Unary {var, type_: _, result} => {
+                Value::Unary(Unary{
+                    var,
+                    expr: result.as_ref(),
+                    // TODO: this keeps a lot of refs alive that could potentially be dropped
+                    // Need to only keep the bindings that are used, create a ParseResult type
+                    // instead of Expr
+                    bindings: bindings.clone(),
+                }).into()
+            },
+            Expr::Multi(exprs) => {
+                let last = exprs.last().expect("incorrect parse");
+                for expr in exprs.iter().take(exprs.len() - 1) {
+                    let val = expr.evaluate_impl(bindings);
+                    match *val {
+                        Value::Exception => return val,
+                        _ => (),
+                    }
+                }
+                last.evaluate_impl(bindings)
+            }
+
+            Expr::Apply {func, arg} => {
+                let func_v = func.evaluate_impl(bindings);
+                match &*func_v {
+                    Value::Unary(Unary{var, expr, bindings: func_bindings}) => {
+                        let arg_v = arg.evaluate_impl(bindings);
+                        match *arg_v {
+                            Value::Exception => arg_v,
+                            _ => {
+                                let mut eval_bindings = func_bindings.clone();
+                                assert!(eval_bindings.insert((*var).clone(), arg_v).is_none(), "{error_msg}");
+                                expr.evaluate_impl(&mut eval_bindings)
+                            }
+                        }
+                    },
+                    Value::Exception => func_v,
+                    _ => panic!("{error_msg}"),
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 extern crate core;
 
 pub mod ast;
+pub mod value;
 
 use logos::Logos;
 

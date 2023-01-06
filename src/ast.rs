@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::fmt::{Display, Formatter};
+use std::fmt::{Display, Formatter, write};
 
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum TypeExpr {
@@ -68,6 +68,38 @@ impl Display for TypeExpr {
             Self::Ref(inner) => write!(f, "(Ref {inner})"),
             Self::Unit => write!(f, "Unit"),
             Self::Unary {input, output} => write!(f, "({input} -> {output})"),
+        }
+    }
+}
+
+impl Display for Expr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Identifier(id) => write!(f, "{id}"),
+
+            Self::Zero => write!(f, "0"),
+            Self::Unit => write!(f, "()"),
+            Self::Some(expr) => write!(f, "(SOME {expr})"),
+            Self::None(t_expr) => write!(f, "(NONE {t_expr})"),
+            Self::Ref(expr) => write!(f, "(ref {expr})"),
+            Self::Exception => write!(f, ":-/"),
+
+            Self::Increment(expr) => write!(f, "(++ {expr})"),
+            Self::Decrement(expr) => write!(f, "(-- {expr})"),
+            Self::UnwrapOption(expr) => write!(f, "(? {expr})"),
+            Self::ReadRef(expr) => write!(f, "(! {expr})"),
+            Self::WriteRef {ref_, value} => write!(f, "(:= {ref_} {value})"),
+            Self::Catch {try_, catch} => write!(f, "(| {try_} {catch}"),
+
+            Self::Ifz {cond, then, else_} => write!(
+                f, "(ifz {cond} {then} {else_})"),
+            Self::Let {var, type_, value, result} =>
+                write!(f, "[{var}: {type_} <- {value} {result}]"),
+            Self::Unary {var, type_, result} => write!(
+                f, "{{{var}: {type_} . {result}}}"),
+            Self::Multi(exprs) => write!(f, "($ {})", exprs.join(" ")),
+
+            Self::Apply {func, arg} => write!(f, "({func} {arg})"),
         }
     }
 }
