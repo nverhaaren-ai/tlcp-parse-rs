@@ -1,5 +1,8 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
+use std::rc::Rc;
 use itertools::Itertools;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
@@ -20,26 +23,36 @@ pub enum Expr {
 
     Zero,
     Unit, // ()
-    Some(Box<Expr>), // SOME
+    Some(Box<ParseResult>), // SOME
     None(Box<TypeExpr>), // NONE
-    Ref(Box<Expr>), // ref
+    Ref(Box<ParseResult>), // ref
     Exception, // :-/
 
-    Increment(Box<Expr>), // ++
-    Decrement(Box<Expr>), // --
-    UnwrapOption(Box<Expr>), // ?
-    ReadRef(Box<Expr>), // !
-    WriteRef{ref_: Box<Expr>, value: Box<Expr>}, // (:= ref_ value)
-    Catch{try_: Box<Expr>, catch: Box<Expr>},  // (| try_ except)
+    Increment(Box<ParseResult>), // ++
+    Decrement(Box<ParseResult>), // --
+    UnwrapOption(Box<ParseResult>), // ?
+    ReadRef(Box<ParseResult>), // !
+    WriteRef{ref_: Box<ParseResult>, value: Box<ParseResult>}, // (:= ref_ value)
+    Catch{try_: Box<ParseResult>, catch: Box<ParseResult>},  // (| try_ except)
 
-    Ifz{cond: Box<Expr>, then: Box<Expr>, else_: Box<Expr>},  // (ifz conf then else_)
+    Ifz{cond: Box<ParseResult>, then: Box<ParseResult>, else_: Box<ParseResult>},  // (ifz conf then else_)
     // [var: type_ <- value result]
-    Let{var: Identifier, type_: Box<TypeExpr>, value: Box<Expr>, result: Box<Expr>},
+    Let{var: Identifier, type_: Box<TypeExpr>, value: Box<ParseResult>, result: Box<ParseResult>},
     // {var: type_ . result}
-    Unary{var: Identifier, type_: Box<TypeExpr>, result: Box<Expr>},
-    Multi(Vec<Expr>),  // ($ ...)
+    Unary{var: Identifier, type_: Box<TypeExpr>, result: Box<ParseResult>},
+    Multi(Vec<ParseResult>),  // ($ ...)
 
-    Apply{func: Box<Expr>, arg: Box<Expr>},  // (func arg)
+    Apply{func: Box<ParseResult>, arg: Box<ParseResult>},  // (func arg)
+}
+
+pub type UnboundIdentifiers = HashSet<Identifier>;
+
+#[derive(Eq, PartialEq, Clone, Debug)]
+pub struct ParseResult {
+    pub(crate) expr: Expr,
+    // It might be possible to do something using pins and cows, but not sure if its would be worth
+    // it.
+    pub(crate) unbound: Rc<UnboundIdentifiers>,
 }
 
 #[derive(Eq, PartialEq, Clone, Debug)]
@@ -53,6 +66,51 @@ pub enum TypeError {
     UndefinedIdentifier(Identifier),
     RedefinedIdentifier(Identifier),
     TypeMismatch{expected: ExpectedType, actual: TypeExpr},
+}
+
+impl ParseResult {
+    pub(crate) fn new(expr: Expr, unbound: Rc<UnboundIdentifiers>) -> Self {
+        ParseResult {expr, unbound}
+    }
+
+    pub(crate) fn new_leaf(expr: Expr) -> Self {
+        Self::new(expr, UnboundIdentifiers::new().into())
+    }
+
+    pub(crate) fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
+            -> Rc<UnboundIdentifiers> {
+        // These methods contain a double check since we don't want to clone to get a mutable
+        // reference until needed, not sure about the best way to avoid that.
+        if right.len() > left.len() {
+            return Self::unbound_union(right, left)
+        }
+        if right.is_empty() {
+            return left;
+        }
+        let mut result = Cow::Borrowed(left.as_ref());
+        for id in right.iter() {
+            if !left.contains(id) {
+                result.to_mut().insert(id.clone());
+            }
+        };
+        match result {
+            Cow::Borrowed(_) => left,
+            Cow::Owned(owned) => Rc::new(owned),
+        }
+    }
+
+    pub(crate) fn drop_bound(mut ids: Rc<UnboundIdentifiers>, id: &Identifier)
+            -> Rc<UnboundIdentifiers> {
+        if ids.contains(id) {
+            Rc::make_mut(&mut ids).remove(id);
+        };
+        ids
+    }
+
+    pub(crate) fn into_wrap(self: Box<Self>, f: impl FnOnce(Box<Self>) -> Expr) -> Box<Self> {
+        let unbound = self.unbound.clone();
+        Box::new(Self::new(f(self), unbound))
+    }
 }
 
 impl Display for Identifier {
@@ -105,6 +163,12 @@ impl Display for Expr {
     }
 }
 
+impl Display for ParseResult {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        self.expr.fmt(f)
+    }
+}
+
 impl Display for TypeError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -132,7 +196,7 @@ mod type_check {
     pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
     type Bindings = HashMap<Identifier, TypeExpr>;
 
-    impl Expr {
+    impl ParseResult {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
             self.compute_type_impl(&mut bindings)
@@ -151,7 +215,7 @@ mod type_check {
         }
 
         fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
-            match self {
+            match &self.expr {
                 Expr::Identifier(ident) => Ok(Some(
                     bindings
                         .get(&ident)

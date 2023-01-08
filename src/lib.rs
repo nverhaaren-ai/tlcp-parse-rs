@@ -5,7 +5,7 @@ pub mod value;
 
 #[macro_use] extern crate lalrpop_util;
 
-lalrpop_mod!(pub parser);
+lalrpop_mod!(parser);
 
 use logos::Logos;
 
@@ -102,23 +102,47 @@ enum Token {
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Expr, TypeExpr};
+    use crate::ast::{ParseResult, TypeExpr};
     use crate::value::Value;
     use super::*;
     #[test]
     fn simple_parse() {
-        let expr: Expr = *parser::ExprParser::new()
+        let result: ParseResult = *parser::ParseResultParser::new()
             .parse("(ifz (++ 0) (SOME ()) (NONE Unit))")
             .unwrap();
-        let t = expr.compute_type().unwrap().unwrap();
+        let t = result.compute_type().unwrap().unwrap();
         println!("{t}");
         assert_eq!(t, TypeExpr::Option(Box::new(TypeExpr::Unit)));
-        let v = (*expr.evaluate()).clone();
+        let v = (*result.evaluate()).clone();
         println!("{v}");
         match v {
             Value::Option(None) => (),
             _ => panic!("Unexpected value {v:?}"),
         }
+    }
+
+    #[test]
+    fn parse_bindings() {
+        let result: ParseResult = *parser::ParseResultParser::new()
+            .parse("[and: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
+                     {a: (Option Unit) . (| ($ (? a) {b: (Option Unit) . b}) {b: (Option Unit) . (NONE Unit)})}
+                    [not: ((Option Unit) -> (Option Unit)) <-
+                     {x: (Option Unit) . (| ($ (? x) (NONE Unit)) (SOME ()))}
+                    [or: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
+                     {a: (Option Unit) . {b: (Option Unit) . (not ((and (not a)) (not b)))}}
+                    ((or (SOME ())) (NONE Unit))
+                    ]]]
+                   ")
+            .unwrap();
+        let t = result.compute_type().unwrap().unwrap();
+        println!("{t}");
+        assert_eq!(t, TypeExpr::Option(Box::new(TypeExpr::Unit)));
+        let v = (*result.evaluate()).clone();
+        println!("{v}");
+        assert!(match &v {
+            Value::Option(Some(bx)) => match bx.as_ref() {Value::Unit => true, _ => false},
+            _ => false,
+        }, "Unexpected value {v:?}")
     }
     // use super::*;
 

@@ -3,14 +3,14 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
-use crate::ast::{Expr, Identifier};
+use crate::ast::{Expr, Identifier, ParseResult};
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
 
 #[derive(Debug, Clone)]
 pub struct Unary<'expr> {
     var: &'expr Identifier,
-    expr: &'expr Expr,
+    parse_result: &'expr ParseResult,
     bindings: Bindings<'expr>,
 }
 
@@ -27,7 +27,7 @@ pub enum Value<'expr> {
 
 impl<'expr> Display for Unary<'expr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{{{} . {}}}", self.var, self.expr)
+        write!(f, "{{{} . {}}}", self.var, self.parse_result)
     }
 }
 
@@ -39,14 +39,14 @@ impl Display for Value<'_> {
             Self::Option(None) => write!(f, "NONE"),
             Self::Ref(cell) => write!(f, "(ref {})", cell.borrow()),
             Self::Unit => write!(f, "()"),
-            Self::Unary(Unary{var, expr, bindings: _}) => write!(
-                f, "{{{var} . {expr}}}"),
+            Self::Unary(Unary{var, parse_result, bindings: _}) => write!(
+                f, "{{{var} . {parse_result}}}"),
             Self::Exception => write!(f, ":-/"),
         }
     }
 }
 
-impl Expr {
+impl ParseResult {
     pub fn evaluate(&self) -> Rc<Value> {
         let mut bindings = Bindings::new();
         self.evaluate_impl(&mut bindings)
@@ -67,7 +67,7 @@ impl Expr {
 
     fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
         let error_msg = "internal error: type mismatch passed check";
-        match self {
+        match &self.expr {
             Expr::Identifier(id) => {
                 bindings.get(id).expect(error_msg).clone()
             },
@@ -158,13 +158,13 @@ impl Expr {
                 }
             },
             Expr::Unary {var, type_: _, result} => {
+                let limited_bindings = self.unbound.iter()
+                    .map(|id| (id.clone(), bindings.get(id).expect(error_msg).clone()))
+                    .collect();
                 Value::Unary(Unary{
                     var,
-                    expr: result.as_ref(),
-                    // TODO: this keeps a lot of refs alive that could potentially be dropped
-                    // Need to only keep the bindings that are used, create a ParseResult type
-                    // instead of Expr
-                    bindings: bindings.clone(),
+                    parse_result: &result.as_ref(),
+                    bindings: limited_bindings,
                 }).into()
             },
             Expr::Multi(exprs) => {
@@ -181,15 +181,15 @@ impl Expr {
 
             Expr::Apply {func, arg} => {
                 let func_v = func.evaluate_impl(bindings);
-                match &*func_v {
-                    Value::Unary(Unary{var, expr, bindings: func_bindings}) => {
+                match func_v.as_ref() {
+                    Value::Unary(Unary{var, parse_result, bindings: func_bindings}) => {
                         let arg_v = arg.evaluate_impl(bindings);
                         match *arg_v {
                             Value::Exception => arg_v,
                             _ => {
                                 let mut eval_bindings = func_bindings.clone();
                                 assert!(eval_bindings.insert((*var).clone(), arg_v).is_none(), "{error_msg}");
-                                expr.evaluate_impl(&mut eval_bindings)
+                                parse_result.evaluate_impl(&mut eval_bindings)
                             }
                         }
                     },
