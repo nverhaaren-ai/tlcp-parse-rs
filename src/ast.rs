@@ -14,7 +14,7 @@ pub enum TypeExpr {
     Unary{input: Box<TypeExpr>, output: Box<TypeExpr>},  // (input -> output)
 }
 
-#[derive(Eq, PartialEq, Clone, Debug, Hash)]
+#[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd)]
 pub struct Identifier(pub String);
 
 #[derive(Eq, PartialEq, Clone, Debug)]

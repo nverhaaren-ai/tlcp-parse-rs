@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
+use itertools::Itertools;
 use crate::ast::{Term, Identifier, Expr};
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
@@ -27,7 +28,18 @@ pub enum Value<'expr> {
 
 impl<'expr> Display for Unary<'expr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{{{} . {}}}", self.var, self.expr)
+        if !self.bindings.is_empty() {
+            let mut items: Vec<_> = self.bindings.iter().collect();
+            items.sort_by_key(|(id, _)| *id);
+            let bindings_str = items
+                .iter()
+                .map(|(id, val)| format!("{id} <- {val}"))
+                .join("; ");
+
+            write!(f, "{{{} . {} [{bindings_str}]}}", self.var, self.expr)
+        } else {
+            write!(f, "{{{} . {}}}", self.var, self.expr)
+        }
     }
 }
 
@@ -39,8 +51,7 @@ impl Display for Value<'_> {
             Self::Option(None) => write!(f, "NONE"),
             Self::Ref(cell) => write!(f, "(ref {})", cell.borrow()),
             Self::Unit => write!(f, "()"),
-            Self::Unary(Unary{var, expr, bindings: _}) => write!(
-                f, "{{{var} . {expr}}}"),
+            Self::Unary(val) => write!(f, "{val}"),
             Self::Exception => write!(f, ":-/"),
         }
     }
