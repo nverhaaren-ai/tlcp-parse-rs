@@ -18,38 +18,38 @@ pub enum TypeExpr {
 pub struct Identifier(pub String);
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub enum Expr {
+pub enum Term {
     Identifier(Identifier),
 
     Zero,
     Unit, // ()
-    Some(Box<ParseResult>), // SOME
+    Some(Box<Expr>), // SOME
     None(Box<TypeExpr>), // NONE
-    Ref(Box<ParseResult>), // ref
+    Ref(Box<Expr>), // ref
     Exception, // :-/
 
-    Increment(Box<ParseResult>), // ++
-    Decrement(Box<ParseResult>), // --
-    UnwrapOption(Box<ParseResult>), // ?
-    ReadRef(Box<ParseResult>), // !
-    WriteRef{ref_: Box<ParseResult>, value: Box<ParseResult>}, // (:= ref_ value)
-    Catch{try_: Box<ParseResult>, catch: Box<ParseResult>},  // (| try_ except)
+    Increment(Box<Expr>), // ++
+    Decrement(Box<Expr>), // --
+    UnwrapOption(Box<Expr>), // ?
+    ReadRef(Box<Expr>), // !
+    WriteRef{ref_: Box<Expr>, value: Box<Expr>}, // (:= ref_ value)
+    Catch{try_: Box<Expr>, catch: Box<Expr>},  // (| try_ except)
 
-    Ifz{cond: Box<ParseResult>, then: Box<ParseResult>, else_: Box<ParseResult>},  // (ifz conf then else_)
+    Ifz{cond: Box<Expr>, then: Box<Expr>, else_: Box<Expr>},  // (ifz conf then else_)
     // [var: type_ <- value result]
-    Let{var: Identifier, type_: Box<TypeExpr>, value: Box<ParseResult>, result: Box<ParseResult>},
+    Let{var: Identifier, type_: Box<TypeExpr>, value: Box<Expr>, result: Box<Expr>},
     // {var: type_ . result}
-    Unary{var: Identifier, type_: Box<TypeExpr>, result: Box<ParseResult>},
-    Multi(Vec<ParseResult>),  // ($ ...)
+    Unary{var: Identifier, type_: Box<TypeExpr>, result: Box<Expr>},
+    Multi(Vec<Expr>),  // ($ ...)
 
-    Apply{func: Box<ParseResult>, arg: Box<ParseResult>},  // (func arg)
+    Apply{func: Box<Expr>, arg: Box<Expr>},  // (func arg)
 }
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub struct ParseResult {
-    pub(crate) expr: Expr,
+pub struct Expr {
+    pub(crate) term: Term,
     // It might be possible to do something using pins and cows, but not sure if its would be worth
     // it.
     pub(crate) unbound: Rc<UnboundIdentifiers>,
@@ -68,13 +68,14 @@ pub enum TypeError {
     TypeMismatch{expected: ExpectedType, actual: TypeExpr},
 }
 
-impl ParseResult {
-    pub(crate) fn new(expr: Expr, unbound: Rc<UnboundIdentifiers>) -> Self {
-        ParseResult {expr, unbound}
+impl Expr {
+    pub(crate) fn new(term: Term, unbound: Rc<UnboundIdentifiers>) -> Self {
+        Expr {term, unbound}
     }
 
-    pub(crate) fn new_leaf(expr: Expr) -> Self {
-        Self::new(expr, UnboundIdentifiers::new().into())
+    pub(crate) fn new_leaf(term: Term) -> Self {
+        // TASK: potential parse time pref improvement by using an option.
+        Self::new(term, UnboundIdentifiers::new().into())
     }
 
     pub(crate) fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
@@ -107,7 +108,7 @@ impl ParseResult {
         ids
     }
 
-    pub(crate) fn into_wrap(self: Box<Self>, f: impl FnOnce(Box<Self>) -> Expr) -> Box<Self> {
+    pub(crate) fn into_wrap(self: Box<Self>, f: impl FnOnce(Box<Self>) -> Term) -> Box<Self> {
         let unbound = self.unbound.clone();
         Box::new(Self::new(f(self), unbound))
     }
@@ -131,7 +132,7 @@ impl Display for TypeExpr {
     }
 }
 
-impl Display for Expr {
+impl Display for Term {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Identifier(id) => write!(f, "{id}"),
@@ -163,9 +164,9 @@ impl Display for Expr {
     }
 }
 
-impl Display for ParseResult {
+impl Display for Expr {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.expr.fmt(f)
+        self.term.fmt(f)
     }
 }
 
@@ -196,7 +197,7 @@ mod type_check {
     pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
     type Bindings = HashMap<Identifier, TypeExpr>;
 
-    impl ParseResult {
+    impl Expr {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
             self.compute_type_impl(&mut bindings)
@@ -215,28 +216,28 @@ mod type_check {
         }
 
         fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
-            match &self.expr {
-                Expr::Identifier(ident) => Ok(Some(
+            match &self.term {
+                Term::Identifier(ident) => Ok(Some(
                     bindings
                         .get(&ident)
                         .ok_or(UndefinedIdentifier(ident.clone()))?
                         .clone()
                 )),
 
-                Expr::Zero => Ok(Some(TypeExpr::Nat)),
-                Expr::Unit => Ok(Some(TypeExpr::Unit)),
-                Expr::Some(inner ) => inner
+                Term::Zero => Ok(Some(TypeExpr::Nat)),
+                Term::Unit => Ok(Some(TypeExpr::Unit)),
+                Term::Some(inner ) => inner
                     .compute_type_impl(bindings).map(|x| x.map(|inner_t|
                         TypeExpr::Option(Box::new(inner_t))
                 )),
-                Expr::None(inner_t) => Ok(Some(TypeExpr::Option(Box::clone(inner_t)))),
-                Expr::Ref(inner) => inner
+                Term::None(inner_t) => Ok(Some(TypeExpr::Option(Box::clone(inner_t)))),
+                Term::Ref(inner) => inner
                     .compute_type_impl(bindings).map(|x| x.map(|inner_t|
                         TypeExpr::Ref(Box::new(inner_t))
                 )),
-                Expr::Exception => Ok(None),
+                Term::Exception => Ok(None),
 
-                Expr::Increment(inner) | Expr::Decrement(inner) => inner
+                Term::Increment(inner) | Term::Decrement(inner) => inner
                     .compute_type_impl(bindings).and_then(|maybe_inner_t|
                         match maybe_inner_t {
                             None => Ok(Some(TypeExpr::Nat)),
@@ -246,7 +247,7 @@ mod type_check {
                             }),
                         }
                 ),
-                Expr::UnwrapOption(inner) => inner
+                Term::UnwrapOption(inner) => inner
                     .compute_type_impl(bindings).and_then(|maybe_inner_t|
                         match maybe_inner_t {
                             None => Ok(None),
@@ -256,7 +257,7 @@ mod type_check {
                             }),
                         }
                 ),
-                Expr::ReadRef(inner) => inner
+                Term::ReadRef(inner) => inner
                     .compute_type_impl(bindings).and_then(|maybe_inner_t|
                     match maybe_inner_t {
                         None => Ok(None),
@@ -266,7 +267,7 @@ mod type_check {
                         }),
                     }
                 ),
-                Expr::WriteRef {ref_, value} => {
+                Term::WriteRef {ref_, value} => {
                     let maybe_ref_t = ref_.compute_type_impl(bindings)?;
                     let maybe_value_t = value.compute_type_impl(bindings)?;
                     match maybe_ref_t {
@@ -298,13 +299,13 @@ mod type_check {
                         }
                     }
                 },
-                Expr::Catch {try_, catch} => {
+                Term::Catch {try_, catch} => {
                     let maybe_try_t = try_.compute_type_impl(bindings)?;
                     let maybe_catch_t = catch.compute_type_impl(bindings)?;
                     Self::unify(maybe_try_t, maybe_catch_t)
                 }
 
-                Expr::Ifz {cond, then, else_} => {
+                Term::Ifz {cond, then, else_} => {
                     let maybe_cond_t = cond.compute_type_impl(bindings)?;
                     match maybe_cond_t {
                         Some(TypeExpr::Nat) => (),
@@ -317,7 +318,7 @@ mod type_check {
                     Self::unify(then.compute_type_impl(bindings)?,
                                 else_.compute_type_impl(bindings)?)
                 },
-                Expr::Let {var, type_, value, result} => {
+                Term::Let {var, type_, value, result} => {
                     match value.compute_type_impl(bindings)? {
                         Some(value_t) => if type_.as_ref() != &value_t {
                             return Err(TypeMismatch {
@@ -337,7 +338,7 @@ mod type_check {
                         }
                     }
                 }
-                Expr::Unary {var, type_, result} => {
+                Term::Unary {var, type_, result} => {
                     match bindings.entry(var.clone()) {
                         Entry::Occupied(occ) => Err(RedefinedIdentifier(occ.key().clone())),
                         Entry::Vacant(vac) => {
@@ -354,7 +355,7 @@ mod type_check {
                         }
                     }
                 }
-                Expr::Multi(exprs) => {
+                Term::Multi(exprs) => {
                     let last = exprs.last().expect("Empty multi should be forbidden by parser");
                     for expr in exprs.iter().take(exprs.len() - 1) {
                         expr.compute_type_impl(bindings)?;
@@ -362,7 +363,7 @@ mod type_check {
                     last.compute_type_impl(bindings)
                 }
 
-                Expr::Apply {func, arg} => {
+                Term::Apply {func, arg} => {
                     let maybe_func_t = func.compute_type_impl(bindings)?;
                     let maybe_arg_t = arg.compute_type_impl(bindings)?;
                     // Starting to regret how this blew up - would be good to check that arg matches

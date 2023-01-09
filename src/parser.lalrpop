@@ -1,8 +1,49 @@
 use std::iter;
 use std::rc::Rc;
-use crate::ast::{TypeExpr, Identifier, Expr, ParseResult, UnboundIdentifiers};
+use crate::ast::{TypeExpr, Identifier, Term, Expr, UnboundIdentifiers};
 
 grammar;
+
+match {
+    "(",
+    ")",
+    "[",  // let
+    "]",
+    "{",  // define fn
+    "}",
+
+    "<-",  // let
+    ":",  // type annotation
+    ".",  // fn definition
+    "->", // declare fn type
+
+    "$",  // many
+    ":=",  // store
+    "!",  // deref
+    "?",  // unwrap option
+    ":-/",  // exception
+    "|",  // try/catch
+    "++",  // sucessor
+    "--",  // predecessor
+
+    "Ref",  // Ref type
+    "Nat",  // Nat type
+    "Option",  // Option type
+    "Unit",  // Unit type
+
+    "ref", // create ref
+    "ifz",  // test if nat is zero
+
+    "SOME",  // create some option
+    "NONE",  // create none option
+    "0",  // 0
+
+    r"[a-zA-Z_][a-zA-Z_0-9]*",  // Identifier
+
+    // Skip whitespace and comments
+    r"\s*" => { },
+    r"//[^\n\r]*[\n\r]*" => { }, // `// comment`
+}
 
 Identifier: Identifier = {
     r"[a-zA-Z_][a-zA-Z_0-9]*" => Identifier(String::from(<>))
@@ -16,67 +57,67 @@ TypeExpr: Box<TypeExpr> = {
     "(" <inp:TypeExpr> "->" <output:TypeExpr> ")" => Box::new(TypeExpr::Unary{input: inp, output}),
 };
 
-pub ParseResult: Box<ParseResult> = {
-    <id:Identifier> => Box::new(ParseResult::new(Expr::Identifier(id.clone()), Rc::new(iter::once(id).collect()))),
+pub Expr: Box<Expr> = {
+    <id:Identifier> => Box::new(Expr::new(Term::Identifier(id.clone()), Rc::new(iter::once(id).collect()))),
 
-    "0" => Box::new(ParseResult::new_leaf(Expr::Zero)),
-    "(" ")" => Box::new(ParseResult::new_leaf(Expr::Unit)),
-    "(" "SOME" <r:ParseResult> ")" => r.into_wrap(|r| Expr::Some(r)),
-    "(" "NONE" <TypeExpr> ")" => Box::new(ParseResult::new_leaf(Expr::None(<>))),
-    "(" "ref" <r:ParseResult> ")" => r.into_wrap(|r| Expr::Ref(r)),
-    ":-/" => Box::new(ParseResult::new_leaf(Expr::Exception)),
+    "0" => Box::new(Expr::new_leaf(Term::Zero)),
+    "(" ")" => Box::new(Expr::new_leaf(Term::Unit)),
+    "(" "SOME" <r:Expr> ")" => r.into_wrap(|r| Term::Some(r)),
+    "(" "NONE" <TypeExpr> ")" => Box::new(Expr::new_leaf(Term::None(<>))),
+    "(" "ref" <r:Expr> ")" => r.into_wrap(|r| Term::Ref(r)),
+    ":-/" => Box::new(Expr::new_leaf(Term::Exception)),
 
-    "(" "++" <r:ParseResult> ")" => r.into_wrap(|r| Expr::Increment(r)),
-    "(" "--" <r:ParseResult> ")" => r.into_wrap(|r| Expr::Decrement(r)),
-    "(" "?" <r:ParseResult> ")" => r.into_wrap(|r| Expr::UnwrapOption(r)),
-    "(" "!" <r:ParseResult> ")" => r.into_wrap(|r| Expr::ReadRef(r)),
-    "(" ":=" <ref_:ParseResult> <value:ParseResult> ")" =>
+    "(" "++" <r:Expr> ")" => r.into_wrap(|r| Term::Increment(r)),
+    "(" "--" <r:Expr> ")" => r.into_wrap(|r| Term::Decrement(r)),
+    "(" "?" <r:Expr> ")" => r.into_wrap(|r| Term::UnwrapOption(r)),
+    "(" "!" <r:Expr> ")" => r.into_wrap(|r| Term::ReadRef(r)),
+    "(" ":=" <ref_:Expr> <value:Expr> ")" =>
         {
-            let unbound = ParseResult::unbound_union(ref_.unbound.clone(), value.unbound.clone());
-            Box::new(ParseResult::new(Expr::WriteRef{<>}, unbound))
+            let unbound = Expr::unbound_union(ref_.unbound.clone(), value.unbound.clone());
+            Box::new(Expr::new(Term::WriteRef{<>}, unbound))
         },
-    "(" "|" <try_:ParseResult> <catch:ParseResult> ")" =>
+    "(" "|" <try_:Expr> <catch:Expr> ")" =>
         {
-            let unbound = ParseResult::unbound_union(try_.unbound.clone(), catch.unbound.clone());
-            Box::new(ParseResult::new(Expr::Catch{<>}, unbound))
+            let unbound = Expr::unbound_union(try_.unbound.clone(), catch.unbound.clone());
+            Box::new(Expr::new(Term::Catch{<>}, unbound))
         },
-    "(" "ifz" <cond:ParseResult> <then:ParseResult> <else_:ParseResult> ")" =>
+    "(" "ifz" <cond:Expr> <then:Expr> <else_:Expr> ")" =>
         {
-            let unbound = ParseResult::unbound_union(
+            let unbound = Expr::unbound_union(
                 cond.unbound.clone(),
-                ParseResult::unbound_union(then.unbound.clone(), else_.unbound.clone())
+                Expr::unbound_union(then.unbound.clone(), else_.unbound.clone())
             );
-            Box::new(ParseResult::new(Expr::Ifz{<>}, unbound))
+            Box::new(Expr::new(Term::Ifz{<>}, unbound))
         },
-    "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:ParseResult> <result:ParseResult> "]" =>
+    "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:Expr> <result:Expr> "]" =>
         {
-            let unbound = ParseResult::drop_bound(ParseResult::unbound_union(
+            let unbound = Expr::drop_bound(Expr::unbound_union(
                 value.unbound.clone(), result.unbound.clone()), &var);
-            Box::new(ParseResult::new(Expr::Let{<>}, unbound))
+            Box::new(Expr::new(Term::Let{<>}, unbound))
         },
-    "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:ParseResult> "}" =>
+    "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:Expr> "}" =>
         {
-            let unbound = ParseResult::drop_bound(result.unbound.clone(), &var);
-            Box::new(ParseResult::new(Expr::Unary{<>}, unbound))
+            let unbound = Expr::drop_bound(result.unbound.clone(), &var);
+            Box::new(Expr::new(Term::Unary{<>}, unbound))
         },
     "(" "$" <rs:Exprs> ")" => {
             let mut unbound = Rc::new(UnboundIdentifiers::new());
             for result in rs.iter() {
-                unbound = ParseResult::unbound_union(unbound, result.unbound.clone());
+                unbound = Expr::unbound_union(unbound, result.unbound.clone());
             };
-            Box::new(ParseResult::new(Expr::Multi(rs), unbound))
+            Box::new(Expr::new(Term::Multi(rs), unbound))
         },
 
-    "(" <func:ParseResult> <arg:ParseResult> ")" =>
+    "(" <func:Expr> <arg:Expr> ")" =>
         {
-            let unbound = ParseResult::unbound_union(func.unbound.clone(), arg.unbound.clone());
-            Box::new(ParseResult::new(Expr::Apply{<>}, unbound))
+            let unbound = Expr::unbound_union(func.unbound.clone(), arg.unbound.clone());
+            Box::new(Expr::new(Term::Apply{<>}, unbound))
         },
 };
 
-Exprs: Vec<ParseResult> = {
-    ParseResult => vec![*<>],
-    <mut v:Exprs> <e:ParseResult> => {
+Exprs: Vec<Expr> = {
+    Expr => vec![*<>],
+    <mut v:Exprs> <e:Expr> => {
         v.push(*e);
         v
     },

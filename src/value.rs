@@ -3,14 +3,14 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
-use crate::ast::{Expr, Identifier, ParseResult};
+use crate::ast::{Term, Identifier, Expr};
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
 
 #[derive(Debug, Clone)]
 pub struct Unary<'expr> {
     var: &'expr Identifier,
-    parse_result: &'expr ParseResult,
+    expr: &'expr Expr,
     bindings: Bindings<'expr>,
 }
 
@@ -27,7 +27,7 @@ pub enum Value<'expr> {
 
 impl<'expr> Display for Unary<'expr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{{{} . {}}}", self.var, self.parse_result)
+        write!(f, "{{{} . {}}}", self.var, self.expr)
     }
 }
 
@@ -39,14 +39,14 @@ impl Display for Value<'_> {
             Self::Option(None) => write!(f, "NONE"),
             Self::Ref(cell) => write!(f, "(ref {})", cell.borrow()),
             Self::Unit => write!(f, "()"),
-            Self::Unary(Unary{var, parse_result, bindings: _}) => write!(
-                f, "{{{var} . {parse_result}}}"),
+            Self::Unary(Unary{var, expr, bindings: _}) => write!(
+                f, "{{{var} . {expr}}}"),
             Self::Exception => write!(f, ":-/"),
         }
     }
 }
 
-impl ParseResult {
+impl Expr {
     pub fn evaluate(&self) -> Rc<Value> {
         let mut bindings = Bindings::new();
         self.evaluate_impl(&mut bindings)
@@ -67,39 +67,39 @@ impl ParseResult {
 
     fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
         let error_msg = "internal error: type mismatch passed check";
-        match &self.expr {
-            Expr::Identifier(id) => {
+        match &self.term {
+            Term::Identifier(id) => {
                 bindings.get(id).expect(error_msg).clone()
             },
 
-            Expr::Zero => Value::Nat(0).into(),
-            Expr::Unit => Value::Unit.into(),
-            Expr::Some(inner) => {
+            Term::Zero => Value::Nat(0).into(),
+            Term::Unit => Value::Unit.into(),
+            Term::Some(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| Value::Option(Some(v.into())))
             },
-            Expr::None(_) => Value::Option(None).into(),
-            Expr::Ref(inner) => {
+            Term::None(_) => Value::Option(None).into(),
+            Term::Ref(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| Value::Ref(Rc::new(v.into())))
             },
-            Expr::Exception => Value::Exception.into(),
+            Term::Exception => Value::Exception.into(),
 
-            Expr::Increment(inner) => {
+            Term::Increment(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| match v {
                     Value::Nat(x) => Value::Nat(x.checked_add(1).expect("integer overflow")),
                     _ => panic!("{error_msg}"),
                 })
             },
-            Expr::Decrement(inner) => {
+            Term::Decrement(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| match v {
                     Value::Nat(x) => Value::Nat(x.saturating_sub(1)),
                     _ => panic!("{error_msg}"),
                 })
             },
-            Expr::UnwrapOption(inner) => {
+            Term::UnwrapOption(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| match v {
                     Value::Option(Some(inner_v)) => *inner_v,
@@ -107,14 +107,14 @@ impl ParseResult {
                     _ => panic!("{error_msg}"),
                 })
             },
-            Expr::ReadRef(inner) => {
+            Term::ReadRef(inner) => {
                 let rc = inner.evaluate_impl(bindings);
                 Self::map_inner(rc, |v| match v {
                     Value::Ref(cell) => cell.borrow().clone(),
                     _ => panic!("{error_msg}"),
                 })
             },
-            Expr::WriteRef {ref_, value} => {
+            Term::WriteRef {ref_, value} => {
                 let ref_v = ref_.evaluate_impl(bindings);
                 match &*ref_v {
                     Value::Ref(cell) => {
@@ -128,7 +128,7 @@ impl ParseResult {
                     _ => panic!("{error_msg}"),
                 }
             },
-            Expr::Catch {try_, catch} => {
+            Term::Catch {try_, catch} => {
                 let try_v = try_.evaluate_impl(bindings);
                 match *try_v {
                     Value::Exception => catch.evaluate_impl(bindings),
@@ -136,7 +136,7 @@ impl ParseResult {
                 }
             },
 
-            Expr::Ifz {cond, then, else_} => {
+            Term::Ifz {cond, then, else_} => {
                 let cond_v = cond.evaluate_impl(bindings);
                 match *cond_v {
                     Value::Nat(0) => then.evaluate_impl(bindings),
@@ -145,7 +145,7 @@ impl ParseResult {
                     _ => panic!("{error_msg}"),
                 }
             },
-            Expr::Let {var, type_: _, value, result} => {
+            Term::Let {var, type_: _, value, result} => {
                 let value_v = value.evaluate_impl(bindings);
                 match *value_v {
                     Value::Exception => value_v,
@@ -157,17 +157,17 @@ impl ParseResult {
                     }
                 }
             },
-            Expr::Unary {var, type_: _, result} => {
+            Term::Unary {var, type_: _, result} => {
                 let limited_bindings = self.unbound.iter()
                     .map(|id| (id.clone(), bindings.get(id).expect(error_msg).clone()))
                     .collect();
                 Value::Unary(Unary{
                     var,
-                    parse_result: &result.as_ref(),
+                    expr: &result.as_ref(),
                     bindings: limited_bindings,
                 }).into()
             },
-            Expr::Multi(exprs) => {
+            Term::Multi(exprs) => {
                 let last = exprs.last().expect("incorrect parse");
                 for expr in exprs.iter().take(exprs.len() - 1) {
                     let val = expr.evaluate_impl(bindings);
@@ -179,10 +179,10 @@ impl ParseResult {
                 last.evaluate_impl(bindings)
             }
 
-            Expr::Apply {func, arg} => {
+            Term::Apply {func, arg} => {
                 let func_v = func.evaluate_impl(bindings);
                 match func_v.as_ref() {
-                    Value::Unary(Unary{var, parse_result, bindings: func_bindings}) => {
+                    Value::Unary(Unary{var, expr: parse_result, bindings: func_bindings}) => {
                         let arg_v = arg.evaluate_impl(bindings);
                         match *arg_v {
                             Value::Exception => arg_v,
