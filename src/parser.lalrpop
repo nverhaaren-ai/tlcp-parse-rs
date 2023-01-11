@@ -1,6 +1,6 @@
 use std::iter;
 use std::rc::Rc;
-use crate::ast::{TypeExpr, Identifier, Term, Expr, UnboundIdentifiers};
+use crate::ast::{TypeExpr, Identifier, ExprNode, Expr, UnboundIdentifiers};
 
 grammar;
 
@@ -58,60 +58,60 @@ TypeExpr: Box<TypeExpr> = {
 };
 
 pub Expr: Box<Expr> = {
-    <id:Identifier> => Box::new(Expr::new(Term::Identifier(id.clone()), Rc::new(iter::once(id).collect()))),
+    <id:Identifier> => Box::new(Expr::new(ExprNode::Identifier(id.clone()), Rc::new(iter::once(id).collect()))),
 
-    "0" => Box::new(Expr::new_leaf(Term::Zero)),
-    "(" ")" => Box::new(Expr::new_leaf(Term::Unit)),
-    "(" "SOME" <r:Expr> ")" => r.into_wrap(|r| Term::Some(r)),
-    "(" "NONE" <TypeExpr> ")" => Box::new(Expr::new_leaf(Term::None(<>))),
-    "(" "ref" <r:Expr> ")" => r.into_wrap(|r| Term::Ref(r)),
-    ":-/" => Box::new(Expr::new_leaf(Term::Exception)),
+    "0" => Box::new(Expr::new_leaf(ExprNode::Zero)),
+    "(" ")" => Box::new(Expr::new_leaf(ExprNode::Unit)),
+    "(" "SOME" <r:Expr> ")" => r.into_wrap(|r| ExprNode::Some(r)),
+    "(" "NONE" <TypeExpr> ")" => Box::new(Expr::new_leaf(ExprNode::None(<>))),
+    "(" "ref" <r:Expr> ")" => r.into_wrap(|r| ExprNode::Ref(r)),
+    ":-/" => Box::new(Expr::new_leaf(ExprNode::Exception)),
 
-    "(" "++" <r:Expr> ")" => r.into_wrap(|r| Term::Increment(r)),
-    "(" "--" <r:Expr> ")" => r.into_wrap(|r| Term::Decrement(r)),
-    "(" "?" <r:Expr> ")" => r.into_wrap(|r| Term::UnwrapOption(r)),
-    "(" "!" <r:Expr> ")" => r.into_wrap(|r| Term::ReadRef(r)),
+    "(" "++" <r:Expr> ")" => r.into_wrap(|r| ExprNode::Increment(r)),
+    "(" "--" <r:Expr> ")" => r.into_wrap(|r| ExprNode::Decrement(r)),
+    "(" "?" <r:Expr> ")" => r.into_wrap(|r| ExprNode::UnwrapOption(r)),
+    "(" "!" <r:Expr> ")" => r.into_wrap(|r| ExprNode::ReadRef(r)),
     "(" ":=" <ref_:Expr> <value:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(ref_.unbound.clone(), value.unbound.clone());
-            Box::new(Expr::new(Term::WriteRef{<>}, unbound))
+            let unbound = Expr::unbound_union(ref_.annotation.clone(), value.annotation.clone());
+            Box::new(Expr::new(ExprNode::WriteRef{<>}, unbound))
         },
     "(" "|" <try_:Expr> <catch:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(try_.unbound.clone(), catch.unbound.clone());
-            Box::new(Expr::new(Term::Catch{<>}, unbound))
+            let unbound = Expr::unbound_union(try_.annotation.clone(), catch.annotation.clone());
+            Box::new(Expr::new(ExprNode::Catch{<>}, unbound))
         },
     "(" "ifz" <cond:Expr> <then:Expr> <else_:Expr> ")" =>
         {
             let unbound = Expr::unbound_union(
-                cond.unbound.clone(),
-                Expr::unbound_union(then.unbound.clone(), else_.unbound.clone())
+                cond.annotation.clone(),
+                Expr::unbound_union(then.annotation.clone(), else_.annotation.clone())
             );
-            Box::new(Expr::new(Term::Ifz{<>}, unbound))
+            Box::new(Expr::new(ExprNode::Ifz{<>}, unbound))
         },
     "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:Expr> <result:Expr> "]" =>
         {
             let unbound = Expr::drop_bound(Expr::unbound_union(
-                value.unbound.clone(), result.unbound.clone()), &var);
-            Box::new(Expr::new(Term::Let{<>}, unbound))
+                value.annotation.clone(), result.annotation.clone()), &var);
+            Box::new(Expr::new(ExprNode::Let{<>}, unbound))
         },
     "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:Expr> "}" =>
         {
-            let unbound = Expr::drop_bound(result.unbound.clone(), &var);
-            Box::new(Expr::new(Term::Unary{<>}, unbound))
+            let unbound = Expr::drop_bound(result.annotation.clone(), &var);
+            Box::new(Expr::new(ExprNode::Unary{<>}, unbound))
         },
     "(" "$" <rs:Exprs> ")" => {
             let mut unbound = Rc::new(UnboundIdentifiers::new());
             for result in rs.iter() {
-                unbound = Expr::unbound_union(unbound, result.unbound.clone());
+                unbound = Expr::unbound_union(unbound, result.annotation.clone());
             };
-            Box::new(Expr::new(Term::Multi(rs), unbound))
+            Box::new(Expr::new(ExprNode::Multi(rs), unbound))
         },
 
     "(" <func:Expr> <arg:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(func.unbound.clone(), arg.unbound.clone());
-            Box::new(Expr::new(Term::Apply{<>}, unbound))
+            let unbound = Expr::unbound_union(func.annotation.clone(), arg.annotation.clone());
+            Box::new(Expr::new(ExprNode::Apply{<>}, unbound))
         },
 };
 
