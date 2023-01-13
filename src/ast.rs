@@ -269,12 +269,15 @@ mod type_check {
                     }
                 ),
                 ExprNode::WriteRef {ref_, value} => {
+                    // This behavior is about the only point of ambiguity from the examples - this
+                    // could plausibly return the value that was just assigned, similar to C. But
+                    // in some ways it is cleaner to return Unit. I have a feeling this is correct.
                     let maybe_ref_t = ref_.compute_type_impl(bindings)?;
                     let maybe_value_t = value.compute_type_impl(bindings)?;
                     match maybe_ref_t {
                         None => match maybe_value_t {
                             None => Ok(None),
-                            Some(value_t) => Ok(Some(TypeExpr::Ref(Box::new(value_t)))),
+                            Some(_) => Ok(Some(TypeExpr::Unit)),
                         },
                         Some(ref_t) => {
                             let ref_inner_t = match &ref_t {
@@ -285,7 +288,7 @@ mod type_check {
                                 }),
                             };
                             match maybe_value_t {
-                                None => Ok(Some(ref_t)),
+                                None => Ok(Some(TypeExpr::Unit)),
                                 Some(value_t) => {
                                     if ref_inner_t.as_ref() != &value_t {
                                         Err(TypeMismatch {
@@ -293,7 +296,7 @@ mod type_check {
                                             actual: value_t,
                                         })
                                     } else {
-                                        Ok(Some(ref_t))
+                                        Ok(Some(TypeExpr::Unit))
                                     }
                                 }
                             }

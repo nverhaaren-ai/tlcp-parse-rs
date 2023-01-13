@@ -11,6 +11,7 @@ lalrpop_mod!(parser);
 
 use std::borrow::Borrow;
 use std::error::Error;
+use std::fmt::{Display, Formatter};
 use crate::ast::Expr;
 
 pub struct Parser(parser::ExprParser);
@@ -22,7 +23,41 @@ impl Parser {
 
     pub fn parse<'input>(&self, input: &'input str)
             -> Result<Expr, impl Error + 'input> {
-        self.0.parse(input.borrow()).map(|x| *x)
+        let lines = Lines::for_str(input);
+        self.0.parse(input.borrow())
+            .map(|x| *x)
+            .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Loc(pub usize, pub usize);
+
+impl Display for Loc {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "L{}C{}", self.0, self.1)
+    }
+}
+
+#[derive(Debug)]
+struct Lines(Vec<usize>);
+
+impl Lines {
+    pub fn for_str(input: &str) -> Self {
+        Self(input.chars().enumerate().filter_map(|(idx, c)| if c == '\n' {
+            Some(idx)
+        } else {
+            None
+        }).collect())
+    }
+
+    pub fn convert_loc(&self, idx: usize) -> Loc {
+        let partition = self.0.partition_point(|line_end| idx > *line_end);
+        if partition == 0 {
+            Loc(1, idx + 1)
+        } else {
+            Loc(partition + 1, idx - self.0[partition - 1])
+        }
     }
 }
 

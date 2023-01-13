@@ -1,0 +1,37 @@
+// Result is 6
+[sumr : (Ref (Nat -> (Nat -> Nat))) <-
+(ref {a:Nat . {b:Nat . 0}})
+[sum : (Nat -> (Nat -> Nat)) <-
+    {a:Nat . {b:Nat
+.
+    (ifz a b (((! sumr) (-- a)) (++ b)))
+}}
+($ (:= sumr sum)
+
+// Returns a Rust-like iterator on Nat - calling the function is basically calling next, using a ref captured by the
+// anonymous function to keep internal state. This is the equivalent of Python range/1 or rust 0..n.
+[range: (Nat -> (Unit -> (Option Nat))) <-
+    {n:Nat . [cell: (Ref Nat) <- (ref n) [ret: (Ref Nat) <- (ref 0)
+        {u:Unit . (ifz (! cell) (NONE Nat)
+                       (SOME ($ (:= cell (-- (! cell))) (:= ret (++ (! ret))) (-- (! ret))))
+        )}
+    ]]}
+
+// Define a function that can sum any iterators of nats.
+[sum_iterr: (Ref ((Unit -> (Option Nat)) -> Nat)) <-
+(ref {it: (Unit -> (Option Nat)) . 0})
+[acc: (Ref Nat) <- (ref 0)
+[sum_iter: ((Unit -> (Option Nat)) -> Unit) <-
+{it: (Unit -> (Option Nat)) .
+    (| ($ (:= acc ((sum (? (it ()))) (! acc))) ((! sum_iterr) it) ()) ())
+}
+($ (:= sum_iterr {it: (Unit -> (Option Nat)) . ($ (sum_iter it) (! acc))})
+
+// Apply to range(4) -> 0 + 1 + 2 + 3 == 6
+((! sum_iterr) (range (++ (++ (++ (++ 0)))) ))
+
+)]]]
+
+]
+
+)]]

@@ -100,7 +100,8 @@ pub Expr: Box<Expr> = {
             let unbound = Expr::drop_bound(result.annotation.clone(), &var);
             Box::new(Expr::new(ExprNode::Unary{<>}, unbound))
         },
-    "(" "$" <rs:Exprs> ")" => {
+    "(" "$" <mut rs:Exprs> ")" => {
+            rs.shrink_to_fit();
             let mut unbound = Rc::new(UnboundIdentifiers::new());
             for result in rs.iter() {
                 unbound = Expr::unbound_union(unbound, result.annotation.clone());
