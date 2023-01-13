@@ -20,17 +20,16 @@
 // Define a function that can sum any iterators of nats.
 [sum_iterr: (Ref ((Unit -> (Option Nat)) -> Nat)) <-
 (ref {it: (Unit -> (Option Nat)) . 0})
-[acc: (Ref Nat) <- (ref 0)
-[sum_iter: ((Unit -> (Option Nat)) -> Unit) <-
+[sum_iter: ((Unit -> (Option Nat)) -> Nat) <-
 {it: (Unit -> (Option Nat)) .
-    (| ($ (:= acc ((sum (? (it ()))) (! acc))) ((! sum_iterr) it) ()) ())
+    (| ((sum (? (it ()))) ((! sum_iterr) it)) 0)
 }
-($ (:= sum_iterr {it: (Unit -> (Option Nat)) . ($ (sum_iter it) (! acc))})
+($ (:= sum_iterr sum_iter)
 
 // Apply to range(4) -> 0 + 1 + 2 + 3 == 6
 ((! sum_iterr) (range (++ (++ (++ (++ 0)))) ))
 
-)]]]
+)]]
 
 ]
 
