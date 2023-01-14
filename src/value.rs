@@ -60,6 +60,13 @@ impl Display for Value<'_> {
 impl Expr {
     pub fn evaluate(&self) -> Rc<Value> {
         let mut bindings = Bindings::new();
+        bindings.insert(Identifier("#arg".into()), Value::Option(None).into());
+        self.evaluate_impl(&mut bindings)
+    }
+
+    pub fn evaluate_arg(&self, arg: u64) -> Rc<Value> {
+        let mut bindings = Bindings::new();
+        bindings.insert(Identifier("#arg".into()), Value::Option(Some(Value::Nat(arg).into())).into());
         self.evaluate_impl(&mut bindings)
     }
 
@@ -82,6 +89,10 @@ impl Expr {
             ExprNode::Identifier(id) => {
                 bindings.get(id).expect(error_msg).clone()
             },
+            ExprNode::GlobalArg => bindings
+                .get(&Identifier("#arg".into()))
+                .expect("#arg is an always-deinfed builtin")
+                .clone(),
 
             ExprNode::Zero => Value::Nat(0).into(),
             ExprNode::Unit => Value::Unit.into(),

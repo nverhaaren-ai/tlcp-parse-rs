@@ -1,4 +1,5 @@
-// Result is 6
+// Result is sum from 0 to #arg - 1
+// Stack overflow starts at 352
 [sumr : (Ref (Nat -> (Nat -> Nat))) <-
 (ref {a:Nat . {b:Nat . 0}})
 [sum : (Nat -> (Nat -> Nat)) <-
@@ -26,8 +27,8 @@
 }
 ($ (:= sum_iterr sum_iter)
 
-// Apply to range(4) -> 0 + 1 + 2 + 3 == 6
-((! sum_iterr) (range (++ (++ (++ (++ 0)))) ))
+// Apply to range(#arg) -> 0 + 1 + 2 + 3 == 6
+((! sum_iterr) (range (? #arg)))
 
 )]]
 

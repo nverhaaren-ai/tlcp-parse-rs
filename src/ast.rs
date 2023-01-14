@@ -20,6 +20,7 @@ pub struct Identifier(pub String);
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum AstNode<A: Default=()> {
     Identifier(Identifier),
+    GlobalArg,
 
     Zero,
     Unit, // ()
@@ -137,6 +138,7 @@ impl Display for ExprNode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Identifier(id) => write!(f, "{id}"),
+            Self::GlobalArg => write!(f, "#arg"),
 
             Self::Zero => write!(f, "0"),
             Self::Unit => write!(f, "()"),
@@ -224,6 +226,7 @@ mod type_check {
                         .ok_or(UndefinedIdentifier(ident.clone()))?
                         .clone()
                 )),
+                ExprNode::GlobalArg => Ok(Some(TypeExpr::Option(TypeExpr::Nat.into()))),
 
                 ExprNode::Zero => Ok(Some(TypeExpr::Nat)),
                 ExprNode::Unit => Ok(Some(TypeExpr::Unit)),

@@ -32,29 +32,42 @@ impl Display for ParseError {
 
 impl Error for ParseError {}
 
-fn process_args() -> Result<String, Box<dyn Error>> {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 2 {
-        return Err(ArgumentError.into());
-    }
+struct Setup {
+    pub program: String,
+    pub arg: Option<u64>,
+}
+
+fn process_args() -> Result<Setup, Box<dyn Error>> {
+    let mut args: Vec<String> = env::args().collect();
+    let tlcp_arg: Option<u64> = match args.len() {
+        2 => None,
+        3 => Some(args.pop().unwrap().parse()?),
+        _ => return Err(ArgumentError.into()),
+    };
     let path = args.last().unwrap();
-    Ok(fs::read_to_string(path)?)
+    Ok(Setup{program: fs::read_to_string(path)?, arg: tlcp_arg})
 }
 
-fn parse_and_check_types(s: String) -> Result<Expr, Box<dyn Error>> {
-    let expr = tlcp::Parser::new().parse(s.as_str()).map_err(ParseError::reduce)?;
+fn parse_and_check_types(s: Setup) -> Result<(Expr, Option<u64>), Box<dyn Error>> {
+    let expr = tlcp::Parser::new()
+        .parse(s.program.as_str())
+        .map_err(ParseError::reduce)?;
     expr.compute_type()?;
-    Ok(expr)
+    Ok((expr, s.arg))
 }
 
-fn evaluate(expr: Expr) -> String {
-    match Rc::try_unwrap(expr.evaluate()).map_err(|x| (*x).clone()) {
+fn evaluate((expr, arg): (Expr, Option<u64>)) -> String {
+    let value = match arg {
+        None => expr.evaluate(),
+        Some(x) => expr.evaluate_arg(x),
+    };
+    match Rc::try_unwrap(value).map_err(|x| (*x).clone()) {
         Ok(x) | Err(x) => x.to_string()
     }
 }
 
 fn usage() {
-    eprintln!("Usage: tlcp [path]");
+    eprintln!("Usage: tlcp PATH [ARG]");
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

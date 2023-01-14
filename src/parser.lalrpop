@@ -38,6 +38,8 @@ match {
     "NONE",  // create none option
     "0",  // 0
 
+    "#arg",  // Optional value of a command line argument
+
     r"[a-zA-Z_][a-zA-Z_0-9]*",  // Identifier
 
     // Skip whitespace and comments
@@ -59,6 +61,7 @@ TypeExpr: Box<TypeExpr> = {
 
 pub Expr: Box<Expr> = {
     <id:Identifier> => Box::new(Expr::new(ExprNode::Identifier(id.clone()), Rc::new(iter::once(id).collect()))),
+    "#arg" => Box::new(Expr::new_leaf(ExprNode::GlobalArg)),
 
     "0" => Box::new(Expr::new_leaf(ExprNode::Zero)),
     "(" ")" => Box::new(Expr::new_leaf(ExprNode::Unit)),
