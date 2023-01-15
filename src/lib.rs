@@ -4,6 +4,7 @@ pub mod ast;
 pub mod value;
 #[allow(dead_code)]
 mod lexer;
+mod common;
 
 #[macro_use] extern crate lalrpop_util;
 

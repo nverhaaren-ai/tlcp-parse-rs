@@ -1,9 +1,12 @@
+mod op_sequence;
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 use itertools::Itertools;
+use crate::ast::op_sequence::SimpleOp;
 
 #[derive(Eq, PartialEq, Clone, Debug, Hash)]
 pub enum TypeExpr {
