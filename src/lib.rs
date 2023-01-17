@@ -26,7 +26,6 @@ impl Parser {
             -> Result<Expr, impl Error + 'input> {
         let lines = Lines::for_str(input);
         self.0.parse(input.borrow())
-            .map(|x| *x)
             .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
     }
 }

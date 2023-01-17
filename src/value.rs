@@ -1,3 +1,4 @@
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
@@ -5,6 +6,7 @@ use std::mem;
 use std::rc::Rc;
 use itertools::Itertools;
 use crate::ast::{Identifier, Expr, ExprNode};
+use crate::ast::op_sequence::OpSlice;
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
 
@@ -49,7 +51,7 @@ impl Display for Value<'_> {
             Self::Nat(x) => write!(f, "{x}"),
             Self::Option(Some(val)) => write!(f, "(SOME {val})"),
             Self::Option(None) => write!(f, "NONE"),
-            Self::Ref(cell) => write!(f, "(ref {})", cell.borrow()),
+            Self::Ref(cell) => write!(f, "(ref {})", cell.as_ref().borrow()),
             Self::Unit => write!(f, "()"),
             Self::Unary(val) => write!(f, "{val}"),
             Self::Exception => write!(f, ":-/"),
@@ -91,51 +93,32 @@ impl Expr {
             },
             ExprNode::GlobalArg => bindings
                 .get(&Identifier("#arg".into()))
-                .expect("#arg is an always-deinfed builtin")
+                .expect("#arg is an always-defined builtin")
                 .clone(),
+
+            ExprNode::SingleOp {op, value} => {
+                let rc = value.evaluate_impl(bindings);
+                op.apply(rc).unwrap_or_else(|t| t.evaluate_impl(bindings))
+            }
+            ExprNode::OpSequence {ops, value} => {
+                let mut rc = value.evaluate_impl(bindings);
+                let mut ops: &[_] = ops.borrow();
+                loop {
+                    match ops.apply(rc) {
+                        Ok(val) => break val,
+                        Err((t, rest)) => {
+                            rc = t.evaluate_impl(bindings);
+                            ops = rest;
+                        }
+                    }
+                }
+            }
 
             ExprNode::Zero => Value::Nat(0).into(),
             ExprNode::Unit => Value::Unit.into(),
-            ExprNode::Some(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| Value::Option(Some(v.into())))
-            },
             ExprNode::None(_) => Value::Option(None).into(),
-            ExprNode::Ref(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| Value::Ref(Rc::new(v.into())))
-            },
             ExprNode::Exception => Value::Exception.into(),
 
-            ExprNode::Increment(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| match v {
-                    Value::Nat(x) => Value::Nat(x.checked_add(1).expect("integer overflow")),
-                    _ => panic!("{error_msg}"),
-                })
-            },
-            ExprNode::Decrement(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| match v {
-                    Value::Nat(x) => Value::Nat(x.saturating_sub(1)),
-                    _ => panic!("{error_msg}"),
-                })
-            },
-            ExprNode::UnwrapOption(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| match v {
-                    Value::Option(Some(inner_v)) => *inner_v,
-                    Value::Option(None) => Value::Exception,
-                    _ => panic!("{error_msg}"),
-                })
-            },
-            ExprNode::ReadRef(inner) => {
-                let rc = inner.evaluate_impl(bindings);
-                Self::map_inner(rc, |v| match v {
-                    Value::Ref(cell) => cell.borrow().clone(),
-                    _ => panic!("{error_msg}"),
-                })
-            },
             ExprNode::WriteRef {ref_, value} => {
                 let ref_v = ref_.evaluate_impl(bindings);
                 match &*ref_v {
@@ -148,13 +131,6 @@ impl Expr {
                     },
                     Value::Exception => ref_v,
                     _ => panic!("{error_msg}"),
-                }
-            },
-            ExprNode::Catch {try_, catch} => {
-                let try_v = try_.evaluate_impl(bindings);
-                match *try_v {
-                    Value::Exception => catch.evaluate_impl(bindings),
-                    _ => try_v,
                 }
             },
 

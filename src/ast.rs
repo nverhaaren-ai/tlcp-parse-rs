@@ -1,4 +1,4 @@
-mod op_sequence;
+pub mod op_sequence;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -21,36 +21,32 @@ pub enum TypeExpr {
 pub struct Identifier(pub String);
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub enum AstNode<A: Default=()> {
+pub enum AstNode<A: Default + Clone=()> {
     Identifier(Identifier),
     GlobalArg,
 
+    SingleOp{op: SimpleOp<A>, value: Box<Term<A>>},
+    OpSequence{ops: Vec<SimpleOp<A>>, value: Box<Term<A>>},
+
     Zero,
     Unit, // ()
-    Some(Box<Term<A>>), // SOME
-    None(Box<TypeExpr>), // NONE
-    Ref(Box<Term<A>>), // ref
+    None(TypeExpr), // NONE
     Exception, // :-/
 
-    Increment(Box<Term<A>>), // ++
-    Decrement(Box<Term<A>>), // --
-    UnwrapOption(Box<Term<A>>), // ?
-    ReadRef(Box<Term<A>>), // !
     WriteRef{ref_: Box<Term<A>>, value: Box<Term<A>>}, // (:= ref_ value)
-    Catch{try_: Box<Term<A>>, catch: Box<Term<A>>},  // (| try_ except)
 
     Ifz{cond: Box<Term<A>>, then: Box<Term<A>>, else_: Box<Term<A>>},  // (ifz conf then else_)
     // [var: type_ <- value result]
-    Let{var: Identifier, type_: Box<TypeExpr>, value: Box<Term<A>>, result: Box<Term<A>>},
+    Let{var: Identifier, type_: TypeExpr, value: Box<Term<A>>, result: Box<Term<A>>},
     // {var: type_ . result}
-    Unary{var: Identifier, type_: Box<TypeExpr>, result: Box<Term<A>>},
+    Unary{var: Identifier, type_: TypeExpr, result: Box<Term<A>>},
     Multi(Vec<Term<A>>),  // ($ ...)
 
     Apply{func: Box<Term<A>>, arg: Box<Term<A>>},  // (func arg)
 }
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub struct Term<A: Default=()> {
+pub struct Term<A: Default + Clone=()> {
     pub(crate) node: AstNode<A>,
     pub(crate) annotation: A,
 }
@@ -112,10 +108,15 @@ impl Expr {
         };
         ids
     }
+}
 
-    pub(crate) fn into_wrap(self: Box<Self>, f: impl FnOnce(Box<Self>) -> ExprNode) -> Box<Self> {
-        let unbound = self.annotation.clone();
-        Box::new(Self::new(f(self), unbound))
+impl<A: Default + Clone> Term<A> {
+    pub(crate) fn wrap(mut self) -> Box<Self> {
+        match &mut self.node {
+            AstNode::OpSequence {ops, value: _} => ops.shrink_to_fit(),
+            _ => (),
+        };
+        Box::new(self)
     }
 }
 
@@ -143,19 +144,24 @@ impl Display for ExprNode {
             Self::Identifier(id) => write!(f, "{id}"),
             Self::GlobalArg => write!(f, "#arg"),
 
+            Self::SingleOp{op, value} => op.fmt_wrapping(f, value),
+            Self::OpSequence {ops, value} => {
+                for op in ops {
+                    op.fmt_front_wrap(f)?;
+                }
+                value.fmt(f)?;
+                for op in ops.iter().rev() {
+                    op.fmt_back_wrap(f)?;
+                }
+                Ok(())
+            },
+
             Self::Zero => write!(f, "0"),
             Self::Unit => write!(f, "()"),
-            Self::Some(expr) => write!(f, "(SOME {expr})"),
             Self::None(t_expr) => write!(f, "(NONE {t_expr})"),
-            Self::Ref(expr) => write!(f, "(ref {expr})"),
             Self::Exception => write!(f, ":-/"),
 
-            Self::Increment(expr) => write!(f, "(++ {expr})"),
-            Self::Decrement(expr) => write!(f, "(-- {expr})"),
-            Self::UnwrapOption(expr) => write!(f, "(? {expr})"),
-            Self::ReadRef(expr) => write!(f, "(! {expr})"),
             Self::WriteRef {ref_, value} => write!(f, "(:= {ref_} {value})"),
-            Self::Catch {try_, catch} => write!(f, "(| {try_} {catch}"),
 
             Self::Ifz {cond, then, else_} => write!(
                 f, "(ifz {cond} {then} {else_})"),
@@ -194,22 +200,24 @@ impl Display for TypeError {
 impl Error for TypeError {}
 
 mod type_check {
+    use std::borrow::Borrow;
     use std::collections::hash_map::Entry;
     use std::collections::HashMap;
     use super::*;
     use TypeError::*;
+    use crate::ast::op_sequence::ComputeOpType;
 
     // None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
     pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
     type Bindings = HashMap<Identifier, TypeExpr>;
 
-    impl Expr {
+    impl<A: Default + Clone> Term<A> {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
             self.compute_type_impl(&mut bindings)
         }
 
-        fn unify(left: Option<TypeExpr>, right: Option<TypeExpr>) -> TypeCheckResult {
+        pub(crate) fn unify_types(left: Option<TypeExpr>, right: Option<TypeExpr>) -> TypeCheckResult {
             match (left, right) {
                 (None, None) => Ok(None),
                 (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
@@ -223,58 +231,25 @@ mod type_check {
 
         fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
             match &self.node {
-                ExprNode::Identifier(ident) => Ok(Some(
+                AstNode::Identifier(ident) => Ok(Some(
                     bindings
                         .get(&ident)
                         .ok_or(UndefinedIdentifier(ident.clone()))?
                         .clone()
                 )),
-                ExprNode::GlobalArg => Ok(Some(TypeExpr::Option(TypeExpr::Nat.into()))),
+                AstNode::GlobalArg => Ok(Some(TypeExpr::Option(TypeExpr::Nat.into()))),
 
-                ExprNode::Zero => Ok(Some(TypeExpr::Nat)),
-                ExprNode::Unit => Ok(Some(TypeExpr::Unit)),
-                ExprNode::Some(inner ) => inner
-                    .compute_type_impl(bindings).map(|x| x.map(|inner_t|
-                        TypeExpr::Option(Box::new(inner_t))
-                )),
-                ExprNode::None(inner_t) => Ok(Some(TypeExpr::Option(Box::clone(inner_t)))),
-                ExprNode::Ref(inner) => inner
-                    .compute_type_impl(bindings).map(|x| x.map(|inner_t|
-                        TypeExpr::Ref(Box::new(inner_t))
-                )),
-                ExprNode::Exception => Ok(None),
+                AstNode::SingleOp {op, value} =>
+                    op.compute_type(value.compute_type_impl(bindings)?),
+                AstNode::OpSequence {ops, value} =>
+                    <Vec<_> as Borrow<[SimpleOp<_>]>>::borrow(ops)
+                        .compute_type(value.compute_type_impl(bindings)?),
 
-                ExprNode::Increment(inner) | ExprNode::Decrement(inner) => inner
-                    .compute_type_impl(bindings).and_then(|maybe_inner_t|
-                        match maybe_inner_t {
-                            None => Ok(Some(TypeExpr::Nat)),
-                            Some(TypeExpr::Nat) => Ok(Some(TypeExpr::Nat)),
-                            Some(other) => Err(TypeMismatch {
-                                expected: ExpectedType::Exact(TypeExpr::Nat), actual: other.clone()
-                            }),
-                        }
-                ),
-                ExprNode::UnwrapOption(inner) => inner
-                    .compute_type_impl(bindings).and_then(|maybe_inner_t|
-                        match maybe_inner_t {
-                            None => Ok(None),
-                            Some(TypeExpr::Option(wrapped)) => Ok(Some(*wrapped)),
-                            Some(other) => Err(TypeMismatch {
-                                expected: ExpectedType::Description("Option"), actual: other.clone()
-                            }),
-                        }
-                ),
-                ExprNode::ReadRef(inner) => inner
-                    .compute_type_impl(bindings).and_then(|maybe_inner_t|
-                    match maybe_inner_t {
-                        None => Ok(None),
-                        Some(TypeExpr::Ref(wrapped)) => Ok(Some(*wrapped)),
-                        Some(other) => Err(TypeMismatch {
-                            expected: ExpectedType::Description("Ref"), actual: other.clone()
-                        }),
-                    }
-                ),
-                ExprNode::WriteRef {ref_, value} => {
+                AstNode::Zero => Ok(Some(TypeExpr::Nat)),
+                AstNode::Unit => Ok(Some(TypeExpr::Unit)),
+                AstNode::None(inner_t) => Ok(Some(TypeExpr::Option(inner_t.clone().into()))),
+                AstNode::Exception => Ok(None),
+                AstNode::WriteRef {ref_, value} => {
                     // This behavior is about the only point of ambiguity from the examples - this
                     // could plausibly return the value that was just assigned, similar to C. But
                     // in some ways it is cleaner to return Unit. I have a feeling this is correct.
@@ -309,13 +284,8 @@ mod type_check {
                         }
                     }
                 },
-                ExprNode::Catch {try_, catch} => {
-                    let maybe_try_t = try_.compute_type_impl(bindings)?;
-                    let maybe_catch_t = catch.compute_type_impl(bindings)?;
-                    Self::unify(maybe_try_t, maybe_catch_t)
-                }
 
-                ExprNode::Ifz {cond, then, else_} => {
+                AstNode::Ifz {cond, then, else_} => {
                     let maybe_cond_t = cond.compute_type_impl(bindings)?;
                     match maybe_cond_t {
                         Some(TypeExpr::Nat) => (),
@@ -325,14 +295,14 @@ mod type_check {
                         }),
                         _ => (),
                     }
-                    Self::unify(then.compute_type_impl(bindings)?,
-                                else_.compute_type_impl(bindings)?)
+                    Self::unify_types(then.compute_type_impl(bindings)?,
+                                      else_.compute_type_impl(bindings)?)
                 },
-                ExprNode::Let {var, type_, value, result} => {
+                AstNode::Let {var, type_, value, result} => {
                     match value.compute_type_impl(bindings)? {
-                        Some(value_t) => if type_.as_ref() != &value_t {
+                        Some(value_t) => if type_ != &value_t {
                             return Err(TypeMismatch {
-                                expected: ExpectedType::Exact(type_.as_ref().clone()),
+                                expected: ExpectedType::Exact(type_.clone()),
                                 actual: value_t,
                             })
                         },
@@ -341,18 +311,18 @@ mod type_check {
                     match bindings.entry(var.clone()) {
                         Entry::Occupied(occ) => Err(RedefinedIdentifier(occ.key().clone())),
                         Entry::Vacant(vac) => {
-                            vac.insert(*type_.clone());
+                            vac.insert(type_.clone());
                             let result_t = result.compute_type_impl(bindings);
                             bindings.remove(&var);
                             result_t
                         }
                     }
                 }
-                ExprNode::Unary {var, type_, result} => {
+                AstNode::Unary {var, type_, result} => {
                     match bindings.entry(var.clone()) {
                         Entry::Occupied(occ) => Err(RedefinedIdentifier(occ.key().clone())),
                         Entry::Vacant(vac) => {
-                            vac.insert(*type_.clone());
+                            vac.insert(type_.clone());
                             let maybe_result_t = result.compute_type_impl(bindings)?;
                             match maybe_result_t {
                                 None => {bindings.remove(&var); Ok(None)},
@@ -365,7 +335,7 @@ mod type_check {
                         }
                     }
                 }
-                ExprNode::Multi(exprs) => {
+                AstNode::Multi(exprs) => {
                     let last = exprs.last().expect("Empty multi should be forbidden by parser");
                     for expr in exprs.iter().take(exprs.len() - 1) {
                         expr.compute_type_impl(bindings)?;
@@ -373,7 +343,7 @@ mod type_check {
                     last.compute_type_impl(bindings)
                 }
 
-                ExprNode::Apply {func, arg} => {
+                AstNode::Apply {func, arg} => {
                     let maybe_func_t = func.compute_type_impl(bindings)?;
                     let maybe_arg_t = arg.compute_type_impl(bindings)?;
                     // Starting to regret how this blew up - would be good to check that arg matches
