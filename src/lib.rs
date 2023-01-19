@@ -66,44 +66,70 @@ mod tests {
     use crate::ast::{Expr, TypeExpr};
     use crate::value::Value;
     use super::*;
+    fn basic_framework(input: &str, expected_type: Option<TypeExpr>,
+                 value_matcher: impl FnOnce(&Value) -> bool, print: bool) {
+        let result: Expr = Parser::new().parse(input).unwrap();
+        let t = result.compute_type().unwrap();
+        if print {
+            match &t {
+                Some(t) => println!("{t}"),
+                None => println!("-Exception Type-"),
+            }
+        }
+        assert_eq!(t, expected_type);
+        let v = (*result.evaluate()).clone();
+        if print {
+            println!("{v}");
+        }
+        assert!(value_matcher(&v), "Unexpected value {v:?}");
+    }
+
     #[test]
     fn simple_parse() {
-        let result: Expr = Parser::new()
-            .parse("(ifz (++ 0) (SOME ()) (NONE Unit))")
-            .unwrap();
-        let t = result.compute_type().unwrap().unwrap();
-        println!("{t}");
-        assert_eq!(t, TypeExpr::Option(Box::new(TypeExpr::Unit)));
-        let v = (*result.evaluate()).clone();
-        println!("{v}");
-        match v {
-            Value::Option(None) => (),
-            _ => panic!("Unexpected value {v:?}"),
-        }
+        basic_framework(
+            "(ifz (++ 0) (SOME ()) (NONE Unit))",
+            Some(TypeExpr::Option(Box::new(TypeExpr::Unit))),
+            |v| match v {
+                Value::Option(None) => true,
+                _ => false,
+            },
+            false
+        );
     }
 
     #[test]
     fn parse_bindings() {
-        let result: Expr = Parser::new()
-            .parse("[and: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
-                     {a: (Option Unit) . (| ($ (? a) {b: (Option Unit) . b}) {b: (Option Unit) . (NONE Unit)})}
-                    [not: ((Option Unit) -> (Option Unit)) <-
-                     {x: (Option Unit) . (| ($ (? x) (NONE Unit)) (SOME ()))}
-                    [or: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
-                     {a: (Option Unit) . {b: (Option Unit) . (not ((and (not a)) (not b)))}}
-                    ((or (SOME ())) (NONE Unit))
-                    ]]]
-                   ")
-            .unwrap();
-        let t = result.compute_type().unwrap().unwrap();
-        println!("{t}");
-        assert_eq!(t, TypeExpr::Option(Box::new(TypeExpr::Unit)));
-        let v = (*result.evaluate()).clone();
-        println!("{v}");
-        assert!(match &v {
-            Value::Option(Some(bx)) => match bx.as_ref() {Value::Unit => true, _ => false},
-            _ => false,
-        }, "Unexpected value {v:?}")
+        basic_framework(
+            "[and: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
+                 {a: (Option Unit) . (| ($ (? a) {b: (Option Unit) . b}) {b: (Option Unit) . (NONE Unit)})}
+                [not: ((Option Unit) -> (Option Unit)) <-
+                 {x: (Option Unit) . (| ($ (? x) (NONE Unit)) (SOME ()))}
+                [or: ((Option Unit) -> ((Option Unit) -> (Option Unit))) <-
+                 {a: (Option Unit) . {b: (Option Unit) . (not ((and (not a)) (not b)))}}
+                ((or (SOME ())) (NONE Unit))
+              ]]]",
+            Some(TypeExpr::Option(Box::new(TypeExpr::Unit))),
+            |v| match v {
+                Value::Option(Some(bx)) => match bx.as_ref() {Value::Unit => true, _ => false},
+                _ => false,
+            },
+            false
+        );
+    }
+
+    #[test]
+    fn exception_ops() {
+        // When we have a sequence of ops it's tempting to allow an exception to short circuit,
+        // but make sure that we don't include a catch.
+        basic_framework(
+            "(| (++ :-/) 0)",
+            Some(TypeExpr::Nat),
+            |v| match v {
+                Value::Nat(0) => true,
+                _ => false,
+            },
+            true
+        )
     }
     // use super::*;
 

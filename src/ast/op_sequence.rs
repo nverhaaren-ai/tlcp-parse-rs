@@ -91,30 +91,19 @@ impl<A: Default + Clone> SimpleOp<A> {
     fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>)
             -> Result<Value<'expr>, &'a Term<A>> {
         let error_msg = "internal error: type mismatch passed check";
-        Ok(match &self {
-            SimpleOp::Some => Value::Option(Some(value.into())),
-            SimpleOp::Ref => Value::Ref(RefCell::new(value).into()),
-            SimpleOp::Add(n) => match value {
-                Value::Nat(x) => Value::Nat(x.checked_add(*n).expect("integer overflow")),
-                _ => panic!("{error_msg}"),
-            },
-            SimpleOp::Subtract(n) => match value {
-                Value::Nat(x) => Value::Nat(x.saturating_sub(*n)),
-                _ => panic!("{error_msg}"),
-            },
-            SimpleOp::UnwrapOption => match value {
-                Value::Option(Some(inner_v)) => *inner_v,
-                Value::Option(None) => Value::Exception,
-                _ => panic!("{error_msg}"),
-            },
-            SimpleOp::ReadRef => match value {
-                Value::Ref(cell) => cell.as_ref().borrow().clone(),
-                _ => panic!("{error_msg}"),
-            },
-            SimpleOp::Catch(catch) => match value {
-                Value::Exception => return Err(catch.as_ref()),
-                _ => value,
-            }
+        Ok(match (&self, value) {
+            (SimpleOp::Some, value) => Value::Option(Some(value.into())),
+            (SimpleOp::Ref, value) => Value::Ref(RefCell::new(value).into()),
+            (SimpleOp::Add(n), Value::Nat(x)) =>
+                Value::Nat(x.checked_add(*n).expect("integer overflow")),
+            (SimpleOp::Subtract(n), Value::Nat(x)) => Value::Nat(x.saturating_sub(*n)),
+            (SimpleOp::UnwrapOption, Value::Option(Some(inner_v))) => *inner_v,
+            (SimpleOp::UnwrapOption, Value::Option(None)) => Value::Exception,
+            (SimpleOp::ReadRef, Value::Ref(cell)) => cell.as_ref().borrow().clone(),
+            (SimpleOp::Catch(catch), Value::Exception) =>  return Err(catch.as_ref()),
+            (SimpleOp::Catch(_), value) => value,
+            (_, Value::Exception) => Value::Exception,
+            _ => panic!("{error_msg}"),
         })
     }
 
@@ -154,6 +143,14 @@ impl<A: Default + Clone> SimpleOp<A> {
     }
 
     pub fn wrap_term(self, mut term: Term<A>) -> Term<A> {
+        // We short-circuit exceptions in op sequences, so only the first op may be a catch.
+        match self {
+            SimpleOp::Catch(_) => {
+                let annotation = term.annotation.clone();
+                return Term{node: AstNode::SingleOp { op: self, value: term.wrap() }, annotation};
+            },
+            _ => (),
+        };
         match &mut term.node {
             AstNode::OpSequence {ops, value: _} => {
                 ops.push_op(self);
