@@ -1,7 +1,7 @@
 use std::iter;
 use std::rc::Rc;
 use crate::ast::{TypeExpr, Identifier, ExprNode, Expr, UnboundIdentifiers};
-use crate::ast::op_sequence::SimpleOp;
+use crate::ast::op_sequence::{Op, SimpleOp};
 
 grammar;
 
@@ -84,7 +84,7 @@ pub Expr: Expr = {
     "(" "|" <try_:Expr> <catch:Expr> ")" =>
         {
             let unbound = Expr::unbound_union(try_.annotation.clone(), catch.annotation.clone());
-            let mut result = SimpleOp::Catch(catch.wrap()).wrap_term(try_);
+            let mut result = Op::Catch(catch.wrap()).wrap_term(try_);
             result.annotation = unbound;
             result
         },

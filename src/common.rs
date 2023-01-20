@@ -1,12 +1,19 @@
+use std::convert::Infallible;
 use std::mem;
 use std::rc::Rc;
 
-pub trait RcUtils<T: Clone + Default, E> {
-    fn try_map_inner(this: Self, f: impl FnOnce(T) -> Result<T, E>) -> Result<Self, E> where Self: Sized;
+pub trait RcUtils<T: Default + Clone> {
+    fn map_inner(this: Self, f: impl FnOnce(T) -> T) -> Self where Self: Sized;
+    fn try_map_inner<E>(this: Self, f: impl FnOnce(T) -> Result<T, E>)
+        -> Result<Self, E> where Self: Sized;
 }
 
-impl<T: Clone + Default, E> RcUtils<T, E> for Rc<T> {
-    fn try_map_inner(mut this: Self, f: impl FnOnce(T) -> Result<T, E>) -> Result<Self, E> {
+impl<T: Default + Clone> RcUtils<T> for Rc<T> {
+    fn map_inner(this: Self, f: impl FnOnce(T) -> T) -> Self where Self: Sized {
+        Self::try_map_inner::<Infallible>(this, |t| Ok(f(t))).expect("infallible")
+    }
+
+    fn try_map_inner<E>(mut this: Self, f: impl FnOnce(T) -> Result<T, E>) -> Result<Self, E> {
         let contents = Rc::make_mut(&mut this);
         let inner_v = mem::take(contents);
         *contents = f(inner_v)?;

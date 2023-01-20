@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 use crate::ast::{AstNode, Term, TypeExpr};
@@ -7,25 +8,41 @@ use crate::ast::type_check::TypeCheckResult;
 use crate::common::RcUtils;
 use crate::value::Value;
 
-#[derive(Debug, Eq, PartialEq, Clone)]
-pub enum SimpleOp<A: Default + Clone=()> {
+#[derive(Debug, Eq, PartialEq, Clone, Copy)]
+pub enum SimpleOp {
     Some,  // SOME
     Ref,  // ref
     Add(u64),  // ++ ...
     Subtract(u64),  // -- ...
     UnwrapOption,
     ReadRef,
+}
+
+#[derive(Debug, Eq, PartialEq, Clone)]
+pub enum Op<A: Default + Clone=()> {
+    Simple(SimpleOp),
     // Box to avoid recursive type
     Catch(Box<Term<A>>),
 }
 
-pub trait OpVec<A: Default + Clone=()> {
-    fn push_op(&mut self, value: SimpleOp<A>);
+impl<A: Default + Clone> From<SimpleOp> for Op<A> {
+    fn from(value: SimpleOp) -> Self {
+        Op::Simple(value)
+    }
 }
 
-pub trait OpSlice<A: Default + Clone=()> {
-    fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>)
-        -> Result<Rc<Value<'expr>>, (&'a Term<A>, &'a Self)>;
+pub trait OpVec {
+    fn push_op(&mut self, value: SimpleOp);
+}
+
+pub trait OpSlice {
+    fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>>;
+}
+
+pub trait OpVecDeque {
+    fn push_op_front(&mut self, value: SimpleOp);
+    fn push_op_back(&mut self, value: SimpleOp);
+    fn apply<'a, 'expr>(&'a mut self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>>;
 }
 
 // May make sense to make this more widely used
@@ -39,7 +56,7 @@ pub enum ReductionFailure<T> {
     Noop,
 }
 
-impl<A: Default + Clone> SimpleOp<A> {
+impl SimpleOp {
     const fn op(&self) -> &'static str {
         match self {
             SimpleOp::Some => "SOME",
@@ -48,15 +65,13 @@ impl<A: Default + Clone> SimpleOp<A> {
             SimpleOp::Subtract(_) => "--",
             SimpleOp::UnwrapOption => "?",
             SimpleOp::ReadRef => "!",
-            SimpleOp::Catch(_) => "|",
         }
     }
 
-    pub fn fmt_front_wrap(&self, f: &mut Formatter<'_>) -> std::fmt::Result where Term<A>: Display {
+    pub fn fmt_front_wrap(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let op = self.op();
         match self {
-            SimpleOp::Some | SimpleOp::Ref | SimpleOp::UnwrapOption | SimpleOp::ReadRef |
-            SimpleOp::Catch(_) =>
+            SimpleOp::Some | SimpleOp::Ref | SimpleOp::UnwrapOption | SimpleOp::ReadRef =>
                 write!(f, "({op} "),
             SimpleOp::Add(n) | SimpleOp::Subtract(n) => {
                 for _ in 0..*n {
@@ -67,7 +82,7 @@ impl<A: Default + Clone> SimpleOp<A> {
         }
     }
 
-    pub fn fmt_back_wrap(&self, f: &mut Formatter<'_>) -> std::fmt::Result where Term<A>: Display {
+    pub fn fmt_back_wrap(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             SimpleOp::Some | SimpleOp::Ref | SimpleOp::UnwrapOption | SimpleOp::ReadRef =>
                 write!(f, ")"),
@@ -76,22 +91,20 @@ impl<A: Default + Clone> SimpleOp<A> {
                     write!(f, ")")?;
                 }
                 Ok(())
-            }
-            SimpleOp::Catch(catch_term) => write!(f, " {catch_term})")
+            },
         }
     }
 
-    pub fn fmt_wrapping(&self, f: &mut Formatter<'_>, inner: impl Display)
-            -> std::fmt::Result where Term<A>: Display {
+    pub fn fmt_wrapping(&self, f: &mut Formatter<'_>, inner: impl Display) -> std::fmt::Result {
         self.fmt_front_wrap(f)?;
         inner.fmt(f)?;
         self.fmt_back_wrap(f)
     }
 
-    fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>)
-            -> Result<Value<'expr>, &'a Term<A>> {
+    fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>) -> Value<'expr> {
         let error_msg = "internal error: type mismatch passed check";
-        Ok(match (&self, value) {
+        match (&self, value) {
+            (_, Value::Exception) => Value::Exception,
             (SimpleOp::Some, value) => Value::Option(Some(value.into())),
             (SimpleOp::Ref, value) => Value::Ref(RefCell::new(value).into()),
             (SimpleOp::Add(n), Value::Nat(x)) =>
@@ -100,18 +113,8 @@ impl<A: Default + Clone> SimpleOp<A> {
             (SimpleOp::UnwrapOption, Value::Option(Some(inner_v))) => *inner_v,
             (SimpleOp::UnwrapOption, Value::Option(None)) => Value::Exception,
             (SimpleOp::ReadRef, Value::Ref(cell)) => cell.as_ref().borrow().clone(),
-            (SimpleOp::Catch(catch), Value::Exception) =>  return Err(catch.as_ref()),
-            (SimpleOp::Catch(_), value) => value,
-            (_, Value::Exception) => Value::Exception,
             _ => panic!("{error_msg}"),
-        })
-    }
-
-    pub fn apply<'expr>(&'expr self, value: Rc<Value<'expr>>)
-                        -> Result<Rc<Value<'expr>>, &'expr Term<A>> {
-        Rc::try_map_inner(value, |v| {
-            self.apply_inner(v)
-        })
+        }
     }
 
     pub fn try_reduce<'a>(&mut self, other: &'a Self) -> Result<(), ReductionFailure<&'a Self>> {
@@ -142,40 +145,56 @@ impl<A: Default + Clone> SimpleOp<A> {
         })
     }
 
-    pub fn wrap_term(self, mut term: Term<A>) -> Term<A> {
-        // We short-circuit exceptions in op sequences, so only the first op may be a catch.
-        match self {
-            SimpleOp::Catch(_) => {
-                let annotation = term.annotation.clone();
-                return Term{node: AstNode::SingleOp { op: self, value: term.wrap() }, annotation};
-            },
-            _ => (),
-        };
+    pub fn wrap_term<A: Default + Clone>(self, mut term: Term<A>) -> Term<A> {
         match &mut term.node {
             AstNode::OpSequence {ops, value: _} => {
                 ops.push_op(self);
                 return term;
             },
             _ => match term {
-                Term{node: AstNode::SingleOp {op, value}, annotation} =>
+                Term{
+                    node: AstNode::SingleOp {op: Op::Simple(op), value},
+                    annotation
+                } =>
                     Term{
                         node: AstNode::OpSequence {ops: vec![op, self], value},
                         annotation
                     },
-                term => {
-                    let annotation = term.annotation.clone();
-                    Term {
-                        node: AstNode::SingleOp {op: self, value: term.wrap()},
-                        annotation
-                    }
-                },
+                term => term.wrap_with_node(|term| AstNode::SingleOp {
+                    op: Op::Simple(self), value: term
+                }),
             },
         }
     }
 }
 
-impl<A: Default + Clone> OpVec<A> for Vec<SimpleOp<A>> {
-    fn push_op(&mut self, value: SimpleOp<A>) {
+impl<A: Default + Clone> Op<A> {
+    fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>) -> Result<Value<'expr>, &'a Term<A>> {
+        Ok(match (&self, value) {
+            (Op::Catch(catch), Value::Exception) => return Err(catch.as_ref()),
+            (Op::Catch(_), value) => value,
+            (Op::Simple(op), value) => op.apply_inner(value),
+        })
+    }
+
+    pub fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>)
+            -> Result<Rc<Value<'expr>>, &'a Term<A>> {
+        Rc::try_map_inner(value, |v| {
+            self.apply_inner(v)
+        })
+    }
+
+    pub fn wrap_term(self, term: Term<A>) -> Term<A> {
+        match &self {
+            Op::Catch(_) => term
+                .wrap_with_node(|term| AstNode::SingleOp {op: self, value: term}),
+            Op::Simple(op) => op.wrap_term(term),
+        }
+    }
+}
+
+impl OpVec for Vec<SimpleOp> {
+    fn push_op(&mut self, value: SimpleOp) {
         match self.last_mut() {
             None => self.push(value),
             Some(last) => {
@@ -189,19 +208,42 @@ impl<A: Default + Clone> OpVec<A> for Vec<SimpleOp<A>> {
     }
 }
 
-impl<A: Default + Clone> OpSlice<A> for [SimpleOp<A>] {
-    fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>)
-            -> Result<Rc<Value<'expr>>, (&'a Term<A>, &'a Self)> {
+impl OpVecDeque for VecDeque<SimpleOp> {
+    fn push_op_front(&mut self, value: SimpleOp) {
+        match self {
+            _ => todo!(),
+        }
+    }
+
+    fn push_op_back(&mut self, value: SimpleOp) {
+        todo!()
+    }
+
+    fn apply<'a, 'expr>(&'a mut self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>> {
+        Rc::map_inner(value, |mut v| {
+            while let Some(op) = self.pop_front() {
+                match op.apply_inner(v) {
+                    Value::Exception => return Value::Exception,
+                    result => v = result,
+                }
+            };
+            v
+        })
+    }
+}
+
+impl OpSlice for [SimpleOp] {
+    fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>> {
         let mut current = self;
-        Rc::try_map_inner(value, |mut v| {
+        Rc::map_inner(value, |mut v| {
             while let Some((first, rest)) = current.split_first() {
                 match v {
-                    Value::Exception => return Ok(v),
-                    _ => v = first.apply_inner(v).map_err(|t| (t, rest))?,
+                    Value::Exception => return Value::Exception,
+                    _ => v = first.apply_inner(v),
                 }
                 current = rest;
             }
-            Ok(v)
+            v
         })
     }
 }
@@ -211,10 +253,9 @@ mod type_check {
     use crate::ast::{ExpectedType, Expr};
     use super::*;
 
-    impl<A: Default + Clone> ComputeOpType for SimpleOp<A> {
+    impl ComputeOpType for SimpleOp {
         fn compute_type(&self, inner: Option<TypeExpr>) -> TypeCheckResult {
             match (self, inner) {
-                (Self::Catch(catch), None) => catch.compute_type(),
                 (_, None) => Ok(None),
                 (Self::Some, Some(inner_t)) => Ok(Some(TypeExpr::Option(inner_t.into()))),
                 (Self::Ref, Some(inner_t)) => Ok(Some(TypeExpr::Ref(inner_t.into()))),
@@ -230,6 +271,15 @@ mod type_check {
                 (Self::ReadRef, Some(other_t)) => Err(TypeMismatch {
                     expected: ExpectedType::Description("Ref"), actual: other_t.clone()
                 }),
+            }
+        }
+    }
+
+    impl<A: Default + Clone> ComputeOpType for Op<A> {
+        fn compute_type(&self, inner_type: Option<TypeExpr>) -> TypeCheckResult {
+            match (self, inner_type) {
+                (Self::Simple(op), inner_type) => op.compute_type(inner_type),
+                (Self::Catch(catch), None) => catch.compute_type(),
                 (Self::Catch(catch), other_t) => Expr::unify_types(
                     catch.compute_type()?, other_t
                 ),
@@ -237,7 +287,7 @@ mod type_check {
         }
     }
 
-    impl<A: Default + Clone> ComputeOpType for [SimpleOp<A>] {
+    impl ComputeOpType for [SimpleOp] {
         fn compute_type(&self, mut inner: Option<TypeExpr>) -> TypeCheckResult {
             for op in self {
                 inner = op.compute_type(inner)?;

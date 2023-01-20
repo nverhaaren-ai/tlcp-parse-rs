@@ -6,7 +6,7 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 use itertools::Itertools;
-use crate::ast::op_sequence::SimpleOp;
+use crate::ast::op_sequence::{Op, SimpleOp};
 
 #[derive(Eq, PartialEq, Clone, Debug, Hash)]
 pub enum TypeExpr {
@@ -18,15 +18,15 @@ pub enum TypeExpr {
 }
 
 #[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd)]
-pub struct Identifier(pub String);
+pub struct Identifier(pub(crate) String);
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub enum AstNode<A: Default + Clone=()> {
+pub(crate) enum AstNode<A: Default + Clone=()> {
     Identifier(Identifier),
     GlobalArg,
 
-    SingleOp{op: SimpleOp<A>, value: Box<Term<A>>},
-    OpSequence{ops: Vec<SimpleOp<A>>, value: Box<Term<A>>},
+    SingleOp{op: Op<A>, value: Box<Term<A>>},
+    OpSequence{ops: Vec<SimpleOp>, value: Box<Term<A>>},
 
     Zero,
     Unit, // ()
@@ -53,8 +53,10 @@ pub struct Term<A: Default + Clone=()> {
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
 
+// Should we actually just expose an interface? Probably.
+// Especially since the annotation type is bound to change.
 pub type Expr = Term<Rc<UnboundIdentifiers>>;
-pub type ExprNode = AstNode<Rc<UnboundIdentifiers>>;
+pub(crate) type ExprNode = AstNode<Rc<UnboundIdentifiers>>;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum ExpectedType {
@@ -118,6 +120,11 @@ impl<A: Default + Clone> Term<A> {
         };
         Box::new(self)
     }
+
+    pub(crate) fn wrap_with_node(self, f: impl FnOnce(Box<Self>) -> AstNode<A>) -> Self {
+        let annotation = self.annotation.clone();
+        Term {node: f(self.wrap()), annotation}
+    }
 }
 
 impl Display for Identifier {
@@ -144,7 +151,9 @@ impl Display for ExprNode {
             Self::Identifier(id) => write!(f, "{id}"),
             Self::GlobalArg => write!(f, "#arg"),
 
-            Self::SingleOp{op, value} => op.fmt_wrapping(f, value),
+            Self::SingleOp {op: Op::Simple(op), value} => op.fmt_wrapping(f, value),
+            Self::SingleOp {op: Op::Catch(term), value} =>
+                write!(f, "(| {value} {term})"),
             Self::OpSequence {ops, value} => {
                 for op in ops {
                     op.fmt_front_wrap(f)?;
@@ -242,7 +251,7 @@ mod type_check {
                 AstNode::SingleOp {op, value} =>
                     op.compute_type(value.compute_type_impl(bindings)?),
                 AstNode::OpSequence {ops, value} =>
-                    <Vec<_> as Borrow<[SimpleOp<_>]>>::borrow(ops)
+                    <Vec<_> as Borrow<[SimpleOp]>>::borrow(ops)
                         .compute_type(value.compute_type_impl(bindings)?),
 
                 AstNode::Zero => Ok(Some(TypeExpr::Nat)),

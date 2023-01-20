@@ -1,4 +1,3 @@
-use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
@@ -101,17 +100,7 @@ impl Expr {
                 op.apply(rc).unwrap_or_else(|t| t.evaluate_impl(bindings))
             }
             ExprNode::OpSequence {ops, value} => {
-                let mut rc = value.evaluate_impl(bindings);
-                let mut ops: &[_] = ops.borrow();
-                loop {
-                    match ops.apply(rc) {
-                        Ok(val) => break val,
-                        Err((t, rest)) => {
-                            rc = t.evaluate_impl(bindings);
-                            ops = rest;
-                        }
-                    }
-                }
+                ops.apply(value.evaluate_impl(bindings))
             }
 
             ExprNode::Zero => Value::Nat(0).into(),
