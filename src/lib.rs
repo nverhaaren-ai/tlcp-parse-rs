@@ -1,74 +1,125 @@
 extern crate core;
 
-pub mod ast;
-pub mod value;
+mod ast;
+mod value;
 #[allow(dead_code)]
 mod lexer;
 mod common;
+mod parser;
 
 #[macro_use] extern crate lalrpop_util;
 
-lalrpop_mod!(parser);
+lalrpop_mod!(expr_parser);
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
+use std::cell::RefCell;
 use std::error::Error;
-use std::fmt::{Display, Formatter};
+use std::rc::Rc;
 use crate::ast::Expr;
+use crate::parser::Lines;
+use crate::value::Bindings;
 
-pub struct Parser(parser::ExprParser);
+pub struct Parser(expr_parser::ExprParser);
 
 impl Parser {
     pub fn new() -> Self {
-        Self(parser::ExprParser::new())
+        Self(expr_parser::ExprParser::new())
     }
 
     pub fn parse<'input>(&self, input: &'input str)
-            -> Result<Expr, impl Error + 'input> {
+                         -> Result<impl ParsedExpr, impl Error + 'input> {
         let lines = Lines::for_str(input);
         self.0.parse(input.borrow())
             .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Loc(pub usize, pub usize);
+#[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd)]
+pub struct Identifier(String);
 
-impl Display for Loc {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "L{}C{}", self.0, self.1)
+impl Identifier {
+    pub fn name(&self) -> &str {
+        self.0.as_str()
     }
 }
 
-#[derive(Debug)]
-struct Lines(Vec<usize>);
+#[derive(Eq, PartialEq, Clone, Debug)]
+pub enum ExpectedType {
+    Exact(TypeExpr),
+    Description(Cow<'static, str>),
+}
 
-impl Lines {
-    pub fn for_str(input: &str) -> Self {
-        Self(input.chars().enumerate().filter_map(|(idx, c)| if c == '\n' {
-            Some(idx)
-        } else {
-            None
-        }).collect())
+#[derive(Eq, PartialEq, Clone, Debug)]
+pub enum TypeError {
+    UndefinedIdentifier(Identifier),
+    RedefinedIdentifier(Identifier),
+    TypeMismatch{expected: ExpectedType, actual: TypeExpr},
+}
+
+// None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
+pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
+
+pub trait ParsedExpr {
+    fn compute_type(&self) -> TypeCheckResult;
+    fn evaluate(&self) -> Value;
+    fn evaluate_arg(&self, arg: u64) -> Value;
+}
+
+fn unwrap_or_clone<T: Clone>(rc: Rc<T>) -> T {
+    Rc::try_unwrap(rc).unwrap_or_else(|rc| rc.as_ref().clone())
+}
+
+impl ParsedExpr for Expr {
+    fn compute_type(&self) -> TypeCheckResult {
+        self.compute_type()
     }
 
-    pub fn convert_loc(&self, idx: usize) -> Loc {
-        let partition = self.0.partition_point(|line_end| idx > *line_end);
-        if partition == 0 {
-            Loc(1, idx + 1)
-        } else {
-            Loc(partition + 1, idx - self.0[partition - 1])
-        }
+    fn evaluate(&self) -> Value {
+        let mut bindings = Bindings::new();
+        bindings.insert(Identifier("#arg".into()), Value::Option(None).into());
+        unwrap_or_clone(self.evaluate_impl(&mut bindings))
     }
+
+    fn evaluate_arg(&self, arg: u64) -> Value {
+        let mut bindings = Bindings::new();
+        bindings.insert(Identifier("#arg".into()), Value::Option(Some(Value::Nat(arg).into())).into());
+        unwrap_or_clone(self.evaluate_impl(&mut bindings))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Unary<'expr> {
+    var: &'expr Identifier,
+    expr: &'expr Expr,
+    bindings: Bindings<'expr>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub enum Value<'expr> {
+    Nat(u64),
+    Option(Option<Box<Value<'expr>>>),
+    Ref(Rc<RefCell<Value<'expr>>>),
+    #[default]
+    Unit,
+    Unary(Unary<'expr>),
+    Exception,
+}
+
+#[derive(Eq, PartialEq, Clone, Debug, Hash)]
+pub enum TypeExpr {
+    Nat,
+    Option(Box<TypeExpr>),
+    Ref(Box<TypeExpr>),
+    Unit,
+    Unary{input: Box<TypeExpr>, output: Box<TypeExpr>},  // (input -> output)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Expr, TypeExpr};
-    use crate::value::Value;
     use super::*;
     fn basic_framework(input: &str, expected_type: Option<TypeExpr>,
                  value_matcher: impl FnOnce(&Value) -> bool, print: bool) {
-        let result: Expr = Parser::new().parse(input).unwrap();
+        let result = Parser::new().parse(input).unwrap();
         let t = result.compute_type().unwrap();
         if print {
             match &t {
@@ -77,7 +128,7 @@ mod tests {
             }
         }
         assert_eq!(t, expected_type);
-        let v = (*result.evaluate()).clone();
+        let v = result.evaluate();
         if print {
             println!("{v}");
         }

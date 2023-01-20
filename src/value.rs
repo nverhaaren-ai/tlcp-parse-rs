@@ -1,31 +1,13 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
 use itertools::Itertools;
-use crate::ast::{Identifier, Expr, ExprNode};
-use crate::ast::op_sequence::OpSlice;
+use crate::ast::{Expr, ExprNode};
+use crate::ast::op_sequence::SimpleOpSlice;
+use crate::{Identifier, Unary, Value};
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
-
-#[derive(Debug, Clone)]
-pub struct Unary<'expr> {
-    var: &'expr Identifier,
-    expr: &'expr Expr,
-    bindings: Bindings<'expr>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub enum Value<'expr> {
-    Nat(u64),
-    Option(Option<Box<Value<'expr>>>),
-    Ref(Rc<RefCell<Value<'expr>>>),
-    #[default]
-    Unit,
-    Unary(Unary<'expr>),
-    Exception,
-}
 
 impl<'expr> Display for Unary<'expr> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -59,18 +41,6 @@ impl Display for Value<'_> {
 }
 
 impl Expr {
-    pub fn evaluate(&self) -> Rc<Value> {
-        let mut bindings = Bindings::new();
-        bindings.insert(Identifier("#arg".into()), Value::Option(None).into());
-        self.evaluate_impl(&mut bindings)
-    }
-
-    pub fn evaluate_arg(&self, arg: u64) -> Rc<Value> {
-        let mut bindings = Bindings::new();
-        bindings.insert(Identifier("#arg".into()), Value::Option(Some(Value::Nat(arg).into())).into());
-        self.evaluate_impl(&mut bindings)
-    }
-
     fn map_inner<'expr, F>(mut v: Rc<Value<'expr>>, f: F) -> Rc<Value<'expr>>
     where F: FnOnce(Value<'expr>) -> Value<'expr> {
         match *v {
@@ -84,7 +54,7 @@ impl Expr {
         }
     }
 
-    fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
+    pub fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
         let error_msg = "internal error: type mismatch passed check";
         match &self.node {
             ExprNode::Identifier(id) => {

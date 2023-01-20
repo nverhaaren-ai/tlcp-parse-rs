@@ -7,21 +7,10 @@ use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 use itertools::Itertools;
 use crate::ast::op_sequence::{Op, SimpleOp};
-
-#[derive(Eq, PartialEq, Clone, Debug, Hash)]
-pub enum TypeExpr {
-    Nat,
-    Option(Box<TypeExpr>),
-    Ref(Box<TypeExpr>),
-    Unit,
-    Unary{input: Box<TypeExpr>, output: Box<TypeExpr>},  // (input -> output)
-}
-
-#[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd)]
-pub struct Identifier(pub(crate) String);
+use crate::{ExpectedType, Identifier, TypeError, TypeExpr, TypeCheckResult};
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub(crate) enum AstNode<A: Default + Clone=()> {
+pub enum AstNode<A: Default + Clone=()> {
     Identifier(Identifier),
     GlobalArg,
 
@@ -47,41 +36,26 @@ pub(crate) enum AstNode<A: Default + Clone=()> {
 
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub struct Term<A: Default + Clone=()> {
-    pub(crate) node: AstNode<A>,
-    pub(crate) annotation: A,
+    pub node: AstNode<A>,
+    pub annotation: A,
 }
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
 
-// Should we actually just expose an interface? Probably.
-// Especially since the annotation type is bound to change.
 pub type Expr = Term<Rc<UnboundIdentifiers>>;
-pub(crate) type ExprNode = AstNode<Rc<UnboundIdentifiers>>;
-
-#[derive(Eq, PartialEq, Clone, Debug)]
-pub enum ExpectedType {
-    Exact(TypeExpr),
-    Description(&'static str),
-}
-
-#[derive(Eq, PartialEq, Clone, Debug)]
-pub enum TypeError {
-    UndefinedIdentifier(Identifier),
-    RedefinedIdentifier(Identifier),
-    TypeMismatch{expected: ExpectedType, actual: TypeExpr},
-}
+pub type ExprNode = AstNode<Rc<UnboundIdentifiers>>;
 
 impl Expr {
-    pub(crate) fn new(node: ExprNode, unbound: Rc<UnboundIdentifiers>) -> Self {
+    pub fn new(node: ExprNode, unbound: Rc<UnboundIdentifiers>) -> Self {
         Self{node, annotation: unbound}
     }
 
-    pub(crate) fn new_leaf(node: ExprNode) -> Self {
+    pub fn new_leaf(node: ExprNode) -> Self {
         // TASK: potential parse time perf improvement by using an option for the identifiers.
         Self::new(node, UnboundIdentifiers::new().into())
     }
 
-    pub(crate) fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
+    pub fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
             -> Rc<UnboundIdentifiers> {
         // These methods contain a double check since we don't want to clone to get a mutable
         // reference until needed, not sure about the best way to avoid that.
@@ -103,7 +77,7 @@ impl Expr {
         }
     }
 
-    pub(crate) fn drop_bound(mut ids: Rc<UnboundIdentifiers>, id: &Identifier)
+    pub fn drop_bound(mut ids: Rc<UnboundIdentifiers>, id: &Identifier)
             -> Rc<UnboundIdentifiers> {
         if ids.contains(id) {
             Rc::make_mut(&mut ids).remove(id);
@@ -113,7 +87,7 @@ impl Expr {
 }
 
 impl<A: Default + Clone> Term<A> {
-    pub(crate) fn wrap(mut self) -> Box<Self> {
+    pub fn wrap(mut self) -> Box<Self> {
         match &mut self.node {
             AstNode::OpSequence {ops, value: _} => ops.shrink_to_fit(),
             _ => (),
@@ -121,7 +95,7 @@ impl<A: Default + Clone> Term<A> {
         Box::new(self)
     }
 
-    pub(crate) fn wrap_with_node(self, f: impl FnOnce(Box<Self>) -> AstNode<A>) -> Self {
+    pub fn wrap_with_node(self, f: impl FnOnce(Box<Self>) -> AstNode<A>) -> Self {
         let annotation = self.annotation.clone();
         Term {node: f(self.wrap()), annotation}
     }
@@ -216,10 +190,7 @@ mod type_check {
     use TypeError::*;
     use crate::ast::op_sequence::ComputeOpType;
 
-    // None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
-    pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
     type Bindings = HashMap<Identifier, TypeExpr>;
-
     impl<A: Default + Clone> Term<A> {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
@@ -273,7 +244,7 @@ mod type_check {
                             let ref_inner_t = match &ref_t {
                                 TypeExpr::Ref(x) => x,
                                 _ => return Err(TypeMismatch {
-                                    expected: ExpectedType::Description("Ref"),
+                                    expected: ExpectedType::Description("Ref".into()),
                                     actual: ref_t,
                                 }),
                             };
@@ -361,7 +332,7 @@ mod type_check {
                     };
                     let TypeExpr::Unary {input, output} = func_t else {
                         return Err(TypeMismatch {
-                            expected: ExpectedType::Description("function"),
+                            expected: ExpectedType::Description("function".into()),
                             actual: func_t,
                         });
                     };

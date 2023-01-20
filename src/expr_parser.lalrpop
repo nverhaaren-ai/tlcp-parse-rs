@@ -1,6 +1,7 @@
 use std::iter;
 use std::rc::Rc;
-use crate::ast::{TypeExpr, Identifier, ExprNode, Expr, UnboundIdentifiers};
+use crate::{Identifier, TypeExpr};
+use crate::ast::{ExprNode, Expr, UnboundIdentifiers};
 use crate::ast::op_sequence::{Op, SimpleOp};
 
 grammar;

@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::fmt::{Display, Formatter};
 use std::rc::Rc;
 use crate::ast::{AstNode, Term, TypeExpr};
-use crate::ast::type_check::TypeCheckResult;
+use crate::TypeCheckResult;
 use crate::common::RcUtils;
-use crate::value::Value;
+use crate::Value;
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 pub enum SimpleOp {
@@ -31,11 +31,11 @@ impl<A: Default + Clone> From<SimpleOp> for Op<A> {
     }
 }
 
-pub trait OpVec {
+pub trait SimpleOpVec {
     fn push_op(&mut self, value: SimpleOp);
 }
 
-pub trait OpSlice {
+pub trait SimpleOpSlice {
     fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>>;
 }
 
@@ -193,7 +193,7 @@ impl<A: Default + Clone> Op<A> {
     }
 }
 
-impl OpVec for Vec<SimpleOp> {
+impl SimpleOpVec for Vec<SimpleOp> {
     fn push_op(&mut self, value: SimpleOp) {
         match self.last_mut() {
             None => self.push(value),
@@ -232,7 +232,7 @@ impl OpVecDeque for VecDeque<SimpleOp> {
     }
 }
 
-impl OpSlice for [SimpleOp] {
+impl SimpleOpSlice for [SimpleOp] {
     fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>> {
         let mut current = self;
         Rc::map_inner(value, |mut v| {
@@ -249,8 +249,9 @@ impl OpSlice for [SimpleOp] {
 }
 
 mod type_check {
-    use crate::ast::TypeError::TypeMismatch;
-    use crate::ast::{ExpectedType, Expr};
+    use crate::ExpectedType;
+    use crate::TypeError::TypeMismatch;
+    use crate::ast::Expr;
     use super::*;
 
     impl ComputeOpType for SimpleOp {
@@ -265,11 +266,11 @@ mod type_check {
                 }),
                 (Self::UnwrapOption, Some(TypeExpr::Option(inner_t))) => Ok(Some(*inner_t)),
                 (Self::UnwrapOption, Some(other_t)) => Err(TypeMismatch {
-                    expected: ExpectedType::Description("Option"), actual: other_t.clone()
+                    expected: ExpectedType::Description("Option".into()), actual: other_t.clone()
                 }),
                 (Self::ReadRef, Some(TypeExpr::Ref(inner_t))) => Ok(Some(*inner_t)),
                 (Self::ReadRef, Some(other_t)) => Err(TypeMismatch {
-                    expected: ExpectedType::Description("Ref"), actual: other_t.clone()
+                    expected: ExpectedType::Description("Ref".into()), actual: other_t.clone()
                 }),
             }
         }
