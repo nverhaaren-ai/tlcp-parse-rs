@@ -1,7 +1,6 @@
 use std::{env, fs};
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::rc::Rc;
 use tlcp::ParsedExpr;
 
 #[derive(Debug)]
@@ -48,7 +47,7 @@ fn process_args() -> Result<Setup, Box<dyn Error>> {
     Ok(Setup{program: fs::read_to_string(path)?, arg: tlcp_arg})
 }
 
-fn parse_and_check_types(s: Setup) -> Result<(impl ParsedExpr, Option<u64>), Box<dyn Error>> {
+fn parse_and_check_types(s: Setup) -> Result<(ParsedExpr, Option<u64>), Box<dyn Error>> {
     let expr = tlcp::Parser::new()
         .parse(s.program.as_str())
         .map_err(ParseError::reduce)?;
@@ -56,7 +55,7 @@ fn parse_and_check_types(s: Setup) -> Result<(impl ParsedExpr, Option<u64>), Box
     Ok((expr, s.arg))
 }
 
-fn evaluate((expr, arg): (impl ParsedExpr, Option<u64>)) -> String {
+fn evaluate((expr, arg): (ParsedExpr, Option<u64>)) -> String {
     match arg {
         None => expr.evaluate(),
         Some(x) => expr.evaluate_arg(x),

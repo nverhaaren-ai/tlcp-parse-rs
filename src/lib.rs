@@ -27,9 +27,10 @@ impl Parser {
     }
 
     pub fn parse<'input>(&self, input: &'input str)
-                         -> Result<impl ParsedExpr, impl Error + 'input> {
+                         -> Result<ParsedExpr, impl Error + 'input> {
         let lines = Lines::for_str(input);
         self.0.parse(input.borrow())
+            .map(|expr| ParsedExpr(expr))
             .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
     }
 }
@@ -59,31 +60,27 @@ pub enum TypeError {
 // None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
 pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
 
-pub trait ParsedExpr {
-    fn compute_type(&self) -> TypeCheckResult;
-    fn evaluate(&self) -> Value;
-    fn evaluate_arg(&self, arg: u64) -> Value;
-}
+pub struct ParsedExpr(Expr);
 
 fn unwrap_or_clone<T: Clone>(rc: Rc<T>) -> T {
     Rc::try_unwrap(rc).unwrap_or_else(|rc| rc.as_ref().clone())
 }
 
-impl ParsedExpr for Expr {
-    fn compute_type(&self) -> TypeCheckResult {
-        self.compute_type()
+impl ParsedExpr {
+    pub fn compute_type(&self) -> TypeCheckResult {
+        self.0.compute_type()
     }
 
-    fn evaluate(&self) -> Value {
+    pub fn evaluate(&self) -> Value {
         let mut bindings = Bindings::new();
         bindings.insert(Identifier("#arg".into()), Value::Option(None).into());
-        unwrap_or_clone(self.evaluate_impl(&mut bindings))
+        unwrap_or_clone(self.0.evaluate_impl(&mut bindings))
     }
 
-    fn evaluate_arg(&self, arg: u64) -> Value {
+    pub fn evaluate_arg(&self, arg: u64) -> Value {
         let mut bindings = Bindings::new();
         bindings.insert(Identifier("#arg".into()), Value::Option(Some(Value::Nat(arg).into())).into());
-        unwrap_or_clone(self.evaluate_impl(&mut bindings))
+        unwrap_or_clone(self.0.evaluate_impl(&mut bindings))
     }
 }
 
