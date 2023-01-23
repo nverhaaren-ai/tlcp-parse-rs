@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt::{Display, Formatter};
+use std::{iter, mem};
 use std::rc::Rc;
 use crate::ast::{AstNode, Term, TypeExpr};
 use crate::TypeCheckResult;
@@ -39,10 +40,17 @@ pub trait SimpleOpSlice {
     fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>>;
 }
 
-pub trait OpVecDeque {
-    fn push_op_front(&mut self, value: SimpleOp);
-    fn push_op_back(&mut self, value: SimpleOp);
-    fn apply<'a, 'expr>(&'a mut self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>>;
+pub enum DelayedAction<'expr, A: Default + Clone> {
+    SimpleOpSlice(&'expr[SimpleOp]),
+    SingleOp(&'expr Op<A>),
+    OpVecDeque(VecDeque<&'expr Op<A>>),
+}
+
+pub trait OpSequence<'expr, A: Default + Clone> {
+    fn push_op_front(&mut self, value: &'expr Op<A>);
+    fn push_op_back(&mut self, value: &'expr Op<A>);
+    fn apply<'a>(&'a mut self, value: Rc<Value<'expr>>)
+        -> Result<Rc<Value<'expr>>, &'expr Term<A>>;
 }
 
 // May make sense to make this more widely used
@@ -169,7 +177,7 @@ impl SimpleOp {
 }
 
 impl<A: Default + Clone> Op<A> {
-    fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>) -> Result<Value<'expr>, &'a Term<A>> {
+    fn apply_inner<'expr>(&'expr self, value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>> {
         Ok(match (&self, value) {
             (Op::Catch(catch), Value::Exception) => return Err(catch.as_ref()),
             (Op::Catch(_), value) => value,
@@ -177,8 +185,8 @@ impl<A: Default + Clone> Op<A> {
         })
     }
 
-    pub fn apply<'a, 'expr>(&'a self, value: Rc<Value<'expr>>)
-            -> Result<Rc<Value<'expr>>, &'a Term<A>> {
+    pub fn apply<'expr>(&'expr self, value: Rc<Value<'expr>>)
+            -> Result<Rc<Value<'expr>>, &'expr Term<A>> {
         Rc::try_map_inner(value, |v| {
             self.apply_inner(v)
         })
@@ -208,26 +216,26 @@ impl SimpleOpVec for Vec<SimpleOp> {
     }
 }
 
-impl OpVecDeque for VecDeque<SimpleOp> {
-    fn push_op_front(&mut self, value: SimpleOp) {
-        match self {
-            _ => todo!(),
-        }
+impl<'expr, A: Default + Clone> OpSequence<'expr, A> for VecDeque<&'expr Op<A>> {
+    fn push_op_front(&mut self, value: &'expr Op<A>) {
+        // todo: try to collapse
+        self.push_front(value)
     }
 
-    fn push_op_back(&mut self, value: SimpleOp) {
-        todo!()
+    fn push_op_back(&mut self, value: &'expr Op<A>) {
+        // todo: try to collapse
+        self.push_back(value)
     }
 
-    fn apply<'a, 'expr>(&'a mut self, value: Rc<Value<'expr>>) -> Rc<Value<'expr>> {
-        Rc::map_inner(value, |mut v| {
+    fn apply<'a>(&'a mut self, value: Rc<Value<'expr>>)
+            -> Result<Rc<Value<'expr>>, &'expr Term<A>> {
+        Rc::try_map_inner(value, |mut v| {
             while let Some(op) = self.pop_front() {
-                match op.apply_inner(v) {
-                    Value::Exception => return Value::Exception,
+                match op.apply_inner(v)? {
                     result => v = result,
                 }
             };
-            v
+            Ok(v)
         })
     }
 }
@@ -245,6 +253,75 @@ impl SimpleOpSlice for [SimpleOp] {
             }
             v
         })
+    }
+}
+
+impl<'expr, A: Default + Clone> DelayedAction<'expr, A> {
+    // Requires SingleOp variant
+    // Mutates, then returns the result for possible chaining
+    pub fn single_to_deque(&mut self) -> &mut Self {
+        match self {
+            Self::SingleOp(op) =>
+                *self = Self::OpVecDeque(iter::once(*op).collect()),
+            _ => panic!("single_to_deque should have been called with SingleOp variant"),
+        };
+        self
+    }
+
+    // Requires OpVecDeque variant
+    pub fn get_deque_mut(&mut self) -> &mut VecDeque<&'expr Op<A>> {
+        match self {
+            Self::OpVecDeque(inner) => inner,
+            _ => panic!("get_deque_mut should have been called with OpVecDeque variant")
+        }
+    }
+}
+
+impl<'expr, A: Default + Clone> OpSequence<'expr, A> for VecDeque<DelayedAction<'expr, A>> {
+    fn push_op_front(&mut self, value: &'expr Op<A>) {
+        match self.front_mut() {
+            Some(action@DelayedAction::SingleOp(_)) =>
+                action.single_to_deque().get_deque_mut().push_op_front(value),
+            Some(DelayedAction::OpVecDeque(deque)) =>
+                deque.push_op_front(value),
+            _ => self.push_front(DelayedAction::SingleOp(value)),
+        }
+    }
+
+    fn push_op_back(&mut self, value: &'expr Op<A>) {
+        match self.back_mut() {
+            Some(action@DelayedAction::SingleOp(_)) =>
+                action.single_to_deque().get_deque_mut().push_op_back(value),
+            Some(DelayedAction::OpVecDeque(deque)) =>
+                deque.push_op_back(value),
+            _ => self.push_back(DelayedAction::SingleOp(value)),
+        }
+    }
+
+    fn apply<'a>(&'a mut self, value: Rc<Value<'expr>>)
+            -> Result<Rc<Value<'expr>>, &'expr Term<A>> {
+        let mut current = value;
+        while let Some(action) = self.front_mut() {
+            match action {
+                DelayedAction::SingleOp(op) => {
+                    let op = *op;
+                    self.pop_front();
+                    current = op.apply(current)?;
+                },
+                DelayedAction::SimpleOpSlice(ops) => {
+                    let ops = *ops;
+                    self.pop_front();
+                    current = ops.apply(current);
+                },
+                DelayedAction::OpVecDeque(ops) => {
+                    current = ops.apply(current)?;
+                    // If the above apply did not return Err, then it exhausted the deque
+                    assert!(ops.is_empty());
+                    self.pop_front();
+                }
+            }
+        };
+        Ok(current)
     }
 }
 

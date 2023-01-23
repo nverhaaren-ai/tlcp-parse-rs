@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
 use itertools::Itertools;
-use crate::ast::{Expr, ExprNode};
-use crate::ast::op_sequence::SimpleOpSlice;
+use crate::ast::{Expr, ExprAnnotation, ExprNode};
+use crate::ast::op_sequence::{DelayedAction, SimpleOpSlice};
 use crate::{Identifier, Unary, Value};
 
 pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
@@ -56,7 +56,9 @@ impl Expr {
 
     pub fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
         let error_msg = "internal error: type mismatch passed check";
-        match &self.node {
+        let mut current = self;
+        let mut delayed_actions: VecDeque<DelayedAction<'expr, ExprAnnotation>> = VecDeque::new();
+        match &current.node {
             ExprNode::Identifier(id) => {
                 bindings.get(id).expect(error_msg).clone()
             },
@@ -115,7 +117,7 @@ impl Expr {
                 }
             },
             ExprNode::Unary {var, type_: _, result} => {
-                let limited_bindings = self.annotation.iter()
+                let limited_bindings = current.annotation.iter()
                     .map(|id| (id.clone(), bindings.get(id).expect(error_msg).clone()))
                     .collect();
                 Value::Unary(Unary{

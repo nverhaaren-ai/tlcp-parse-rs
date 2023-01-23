@@ -41,9 +41,10 @@ pub struct Term<A: Default + Clone=()> {
 }
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
+pub type ExprAnnotation = Rc<UnboundIdentifiers>;
 
-pub type Expr = Term<Rc<UnboundIdentifiers>>;
-pub type ExprNode = AstNode<Rc<UnboundIdentifiers>>;
+pub type Expr = Term<ExprAnnotation>;
+pub type ExprNode = AstNode<ExprAnnotation>;
 
 impl Expr {
     pub fn new(node: ExprNode, unbound: Rc<UnboundIdentifiers>) -> Self {
