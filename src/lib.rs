@@ -39,6 +39,7 @@ impl Parser {
 pub struct Identifier(String);
 
 impl Identifier {
+    #[inline]
     pub fn name(&self) -> &str {
         self.0.as_str()
     }
@@ -100,6 +101,16 @@ pub enum Value<'expr> {
     Unit,
     Unary(Unary<'expr>),
     Exception,
+}
+
+impl<'expr> Value<'expr> {
+    #[inline]
+    pub fn is_exception(&self) -> bool {
+        match self {
+            Self::Exception => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Eq, PartialEq, Clone, Debug, Hash)]
