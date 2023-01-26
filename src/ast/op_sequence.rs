@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt::{Display, Formatter};
 use std::iter;
-use crate::ast::{AstNode, Term, TypeExpr};
+use crate::ast::{AstNode, Term, TypeBindings, TypeExpr};
 use crate::TypeCheckResult;
 use crate::Value;
 
@@ -18,10 +18,11 @@ pub enum SimpleOp {
 }
 
 #[derive(Debug, Eq, PartialEq, Clone)]
-pub enum Op<A: Default + Clone=()> {
+pub enum Op<A: Default + Clone> {
     Simple(SimpleOp),
     // Box to avoid recursive type
-    Catch(Box<Term<A>>),
+    Catch(Box<Term<A>>),  // |
+    Ifz {then: Box<Term<A>>, else_: Box<Term<A>>},  // ifz
 }
 
 impl<A: Default + Clone> From<SimpleOp> for Op<A> {
@@ -58,7 +59,7 @@ pub trait OpSequence<'expr, A: Default + Clone> {
 
 // May make sense to make this more widely used
 pub trait ComputeOpType {
-    fn compute_type(&self, inner_type: Option<TypeExpr>) -> TypeCheckResult;
+    fn compute_type(&self, inner_type: Option<TypeExpr>, bindings: &mut TypeBindings) -> TypeCheckResult;
 }
 
 #[derive(Debug)]
@@ -181,18 +182,23 @@ impl SimpleOp {
 
 impl<A: Default + Clone> Op<A> {
     pub fn apply<'expr>(&'expr self, value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>> {
-        Ok(match (&self, value) {
-            (Op::Catch(catch), Value::Exception) => return Err(catch.as_ref()),
-            (Op::Catch(_), value) => value,
-            (Op::Simple(op), value) => op.apply_inner(value),
-        })
+        let error_msg = "internal error: type mismatch passed check";
+        match (&self, value) {
+            (Op::Catch(catch), Value::Exception) => Err(catch.as_ref()),
+            (Op::Catch(_), value) => Ok(value),
+            (_, Value::Exception) => Ok(Value::Exception),
+
+            (Op::Ifz {then, else_: _}, Value::Nat(0)) => Err(then),
+            (Op::Ifz {then: _, else_}, Value::Nat(_)) => Err(else_),
+            (Op::Ifz {then: _, else_: _}, _) => panic!("{error_msg}"),
+            (Op::Simple(op), value) => Ok(op.apply_inner(value)),
+        }
     }
 
     pub fn wrap_term(self, term: Term<A>) -> Term<A> {
         match &self {
-            Op::Catch(_) => term
-                .wrap_with_node(|term| AstNode::SingleOp {op: self, value: term}),
             Op::Simple(op) => op.wrap_term(term),
+            _ => term.wrap_with_node(|term| AstNode::SingleOp {op: self, value: term}),
         }
     }
 }
@@ -219,6 +225,7 @@ impl<'expr, A: Default + Clone> OpSequence<'expr, A> for VecDeque<&'expr Op<A>> 
         1
     }
 
+    #[allow(unused)]
     fn push_op_back(&mut self, value: &'expr Op<A>) -> isize {
         // todo: try to collapse
         self.push_back(value);
@@ -303,6 +310,7 @@ impl<'expr, A: Default + Clone> ActionQueue<'expr, A> {
         result
     }
 
+    #[allow(unused)]
     pub fn push_action_back(&mut self, value: DelayedAction<'expr, A>) -> isize {
         let result = match value {
             DelayedAction::SingleOp(op) => self.push_op_back(op),
@@ -382,7 +390,7 @@ mod type_check {
     use super::*;
 
     impl ComputeOpType for SimpleOp {
-        fn compute_type(&self, inner: Option<TypeExpr>) -> TypeCheckResult {
+        fn compute_type(&self, inner: Option<TypeExpr>, _bindings: &mut TypeBindings) -> TypeCheckResult {
             match (self, inner) {
                 (_, None) => Ok(None),
                 (Self::Some, Some(inner_t)) => Ok(Some(TypeExpr::Option(inner_t.into()))),
@@ -404,21 +412,34 @@ mod type_check {
     }
 
     impl<A: Default + Clone> ComputeOpType for Op<A> {
-        fn compute_type(&self, inner_type: Option<TypeExpr>) -> TypeCheckResult {
+        fn compute_type(&self, inner_type: Option<TypeExpr>, bindings: &mut TypeBindings) -> TypeCheckResult {
             match (self, inner_type) {
-                (Self::Simple(op), inner_type) => op.compute_type(inner_type),
-                (Self::Catch(catch), None) => catch.compute_type(),
+                (Self::Simple(op), inner_type) => op.compute_type(inner_type, bindings),
+                (Self::Ifz {then, else_}, inner_type) => {
+                    match inner_type {
+                        Some(TypeExpr::Nat) => (),
+                        Some(cond_t) => return Err(TypeMismatch {
+                            expected: ExpectedType::Exact(TypeExpr::Nat),
+                            actual: cond_t,
+                        }),
+                        _ => (),
+                    }
+                    Expr::unify_types(then.compute_type_impl(bindings)?,
+                                      else_.compute_type_impl(bindings)?)
+                },
+                (Self::Catch(catch), None) => catch.compute_type_impl(bindings),
                 (Self::Catch(catch), other_t) => Expr::unify_types(
-                    catch.compute_type()?, other_t
+                    catch.compute_type_impl(bindings)?, other_t
                 ),
             }
         }
     }
 
     impl ComputeOpType for [SimpleOp] {
-        fn compute_type(&self, mut inner: Option<TypeExpr>) -> TypeCheckResult {
+        fn compute_type(&self, mut inner: Option<TypeExpr>, bindings: &mut TypeBindings)
+                -> TypeCheckResult {
             for op in self {
-                inner = op.compute_type(inner)?;
+                inner = op.compute_type(inner, bindings)?;
             }
             Ok(inner)
         }

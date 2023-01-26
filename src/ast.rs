@@ -9,6 +9,8 @@ use itertools::Itertools;
 use crate::ast::op_sequence::{Op, SimpleOp};
 use crate::{ExpectedType, Identifier, TypeError, TypeExpr, TypeCheckResult};
 
+pub use type_check::Bindings as TypeBindings;
+
 #[derive(Eq, PartialEq, Clone, Debug)]
 pub enum AstNode<A: Default + Clone=()> {
     Identifier(Identifier),
@@ -24,7 +26,6 @@ pub enum AstNode<A: Default + Clone=()> {
 
     WriteRef{ref_: Box<Term<A>>, value: Box<Term<A>>}, // (:= ref_ value)
 
-    Ifz{cond: Box<Term<A>>, then: Box<Term<A>>, else_: Box<Term<A>>},  // (ifz conf then else_)
     // [var: type_ <- value result]
     Let{var: Identifier, type_: TypeExpr, value: Box<Term<A>>, result: Box<Term<A>>},
     // {var: type_ . result}
@@ -127,6 +128,9 @@ impl Display for ExprNode {
             Self::GlobalArg => write!(f, "#arg"),
 
             Self::SingleOp {op: Op::Simple(op), value} => op.fmt_wrapping(f, value),
+            Self::SingleOp {op: Op::Ifz {then, else_}, value} => {
+                write!(f, "(ifz {value} {then} {else_})")
+            },
             Self::SingleOp {op: Op::Catch(term), value} =>
                 write!(f, "(| {value} {term})"),
             Self::OpSequence {ops, value} => {
@@ -147,8 +151,6 @@ impl Display for ExprNode {
 
             Self::WriteRef {ref_, value} => write!(f, "(:= {ref_} {value})"),
 
-            Self::Ifz {cond, then, else_} => write!(
-                f, "(ifz {cond} {then} {else_})"),
             Self::Let {var, type_, value, result} =>
                 write!(f, "[{var}: {type_} <- {value} {result}]"),
             Self::Unary {var, type_, result} => write!(
@@ -191,7 +193,7 @@ mod type_check {
     use TypeError::*;
     use crate::ast::op_sequence::ComputeOpType;
 
-    type Bindings = HashMap<Identifier, TypeExpr>;
+    pub type Bindings = HashMap<Identifier, TypeExpr>;
     impl<A: Default + Clone> Term<A> {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
@@ -210,7 +212,7 @@ mod type_check {
             }
         }
 
-        fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
+        pub(crate) fn compute_type_impl(&self, bindings: &mut Bindings) -> TypeCheckResult {
             match &self.node {
                 AstNode::Identifier(ident) => Ok(Some(
                     bindings
@@ -221,10 +223,10 @@ mod type_check {
                 AstNode::GlobalArg => Ok(Some(TypeExpr::Option(TypeExpr::Nat.into()))),
 
                 AstNode::SingleOp {op, value} =>
-                    op.compute_type(value.compute_type_impl(bindings)?),
+                    op.compute_type(value.compute_type_impl(bindings)?, bindings),
                 AstNode::OpSequence {ops, value} =>
                     <Vec<_> as Borrow<[SimpleOp]>>::borrow(ops)
-                        .compute_type(value.compute_type_impl(bindings)?),
+                        .compute_type(value.compute_type_impl(bindings)?, bindings),
 
                 AstNode::Zero => Ok(Some(TypeExpr::Nat)),
                 AstNode::Unit => Ok(Some(TypeExpr::Unit)),
@@ -266,19 +268,6 @@ mod type_check {
                     }
                 },
 
-                AstNode::Ifz {cond, then, else_} => {
-                    let maybe_cond_t = cond.compute_type_impl(bindings)?;
-                    match maybe_cond_t {
-                        Some(TypeExpr::Nat) => (),
-                        Some(cond_t) => return Err(TypeMismatch {
-                            expected: ExpectedType::Exact(TypeExpr::Nat),
-                            actual: cond_t,
-                        }),
-                        _ => (),
-                    }
-                    Self::unify_types(then.compute_type_impl(bindings)?,
-                                      else_.compute_type_impl(bindings)?)
-                },
                 AstNode::Let {var, type_, value, result} => {
                     match value.compute_type_impl(bindings)? {
                         Some(value_t) => if type_ != &value_t {

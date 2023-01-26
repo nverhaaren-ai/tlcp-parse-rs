@@ -190,6 +190,19 @@ mod tests {
             true
         )
     }
+
+    #[test]
+    fn type_of_catch_with_bindings() {
+        basic_framework(
+            "[a: Nat <- 0 (| 0 a)]",
+            Some(TypeExpr::Nat),
+            |v| match v {
+                Value::Nat(0) => true,
+                _ => false,
+            },
+            false
+        )
+    }
     // use super::*;
 
     // #[test]

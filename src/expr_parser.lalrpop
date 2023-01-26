@@ -95,7 +95,9 @@ pub Expr: Expr = {
                 cond.annotation.clone(),
                 Expr::unbound_union(then.annotation.clone(), else_.annotation.clone())
             );
-            Expr::new(ExprNode::Ifz{cond: cond.wrap(), then: then.wrap(), else_: else_.wrap()}, unbound)
+            let mut result = Op::Ifz {then: then.wrap(), else_: else_.wrap()}.wrap_term(cond);
+            result.annotation = unbound;
+            result
         },
     "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:Expr> <result:Expr> "]" =>
         {

@@ -104,15 +104,6 @@ impl Expr {
                         }
                     },
 
-                    ExprNode::Ifz { cond, then, else_ } => {
-                        let cond_v = cond.evaluate_impl(bindings);
-                        match *cond_v {
-                            Value::Nat(0) => then.evaluate_impl(bindings),
-                            Value::Nat(_) => else_.evaluate_impl(bindings),
-                            Value::Exception => cond_v,
-                            _ => panic!("{error_msg}"),
-                        }
-                    },
                     ExprNode::Let { var, type_: _, value, result } => {
                         let value_v = value.evaluate_impl(bindings);
                         match *value_v {
