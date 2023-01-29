@@ -1,3 +1,6 @@
+## Interpreter Version 0.2.2
+Further recursion improvements.
+
 ## Interpreter Version 0.2.1
 Avoid more recursion issues.
 
