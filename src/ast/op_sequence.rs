@@ -1,11 +1,22 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::fmt::{Display, Formatter};
-use std::iter;
+use std::fmt::{Debug, Display, Formatter};
+use std::{iter, mem};
 use crate::ast::{AstNode, Term, TypeBindings, TypeExpr};
-use crate::TypeCheckResult;
+use crate::{Annotation, TypeCheckResult, Unary};
+use crate::common::{AbridgedDebugDeque, type_panic};
 use crate::Value;
+use crate::value::Bindings;
+
+#[derive(Debug, Eq, PartialEq, Clone)]
+pub enum Op<A: Annotation> {
+    Simple(SimpleOp),
+    // Box to avoid recursive type
+    // TODO: should probably move this out of op due to its unique semantics
+    Catch(Box<Term<A>>),  // |
+    Ifz {then: Box<Term<A>>, else_: Box<Term<A>>},  // ifz
+}
 
 #[derive(Debug, Eq, PartialEq, Clone, Copy)]
 pub enum SimpleOp {
@@ -17,15 +28,7 @@ pub enum SimpleOp {
     ReadRef,
 }
 
-#[derive(Debug, Eq, PartialEq, Clone)]
-pub enum Op<A: Default + Clone> {
-    Simple(SimpleOp),
-    // Box to avoid recursive type
-    Catch(Box<Term<A>>),  // |
-    Ifz {then: Box<Term<A>>, else_: Box<Term<A>>},  // ifz
-}
-
-impl<A: Default + Clone> From<SimpleOp> for Op<A> {
+impl<A: Annotation> From<SimpleOp> for Op<A> {
     fn from(value: SimpleOp) -> Self {
         Op::Simple(value)
     }
@@ -36,25 +39,32 @@ pub trait SimpleOpVec {
 }
 
 pub trait SimpleOpSlice {
-    fn apply<'expr>(&'expr self, value: Value<'expr>) -> Value<'expr>;
+    fn apply<'expr, A: Annotation>(&'expr self, value: Value<'expr, A>) -> Value<'expr, A>;
 }
 
-pub enum DelayedAction<'expr, A: Default + Clone> {
+pub enum DelayedAction<'expr, A: Annotation> {
     SimpleOpSlice(&'expr[SimpleOp]),
     SingleOp(&'expr Op<A>),
     OpVecDeque(VecDeque<&'expr Op<A>>),
+    // Apply actions
+    Apply1(&'expr Term<A>),            // Translation of ast node - contents are reference to arg
+    Apply0(Unary<'expr, A>),          // Intermediate part of the evaluation of Apply - contains
+                                       // the function to apply
+    RestoreBindings(Bindings<'expr, A>),  // An action to be taken after calling a function, to restore
+                                       // the original context
 }
 
-pub struct ActionQueue<'expr, A: Default + Clone> {
+pub struct ActionQueue<'expr, A: Annotation> {
     queue: VecDeque<DelayedAction<'expr, A>>,
     effective_size_limit: usize,
     effective_size: usize,
 }
 
-pub trait OpSequence<'expr, A: Default + Clone> {
+pub trait OpSequence<'expr, A: Annotation> {
     fn push_op_front(&mut self, value: &'expr Op<A>) -> isize;
     fn push_op_back(&mut self, value: &'expr Op<A>) -> isize;
-    fn apply<'a>(&'a mut self, value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>>;
+    fn apply<'a>(&'a mut self, value: Value<'expr, A>)
+        -> (isize, Result<Value<'expr, A>, &'expr Term<A>>);
 }
 
 // May make sense to make this more widely used
@@ -113,7 +123,8 @@ impl SimpleOp {
         self.fmt_back_wrap(f)
     }
 
-    fn apply_inner<'a, 'expr>(&'a self, value: Value<'expr>) -> Value<'expr> {
+    fn apply_inner<'a, 'expr, A: Annotation>(&'a self, value: Value<'expr, A>)
+            -> Value<'expr, A> {
         let error_msg = "internal error: type mismatch passed check";
         match (&self, value) {
             (_, Value::Exception) => Value::Exception,
@@ -157,7 +168,7 @@ impl SimpleOp {
         })
     }
 
-    pub fn wrap_term<A: Default + Clone>(self, mut term: Term<A>) -> Term<A> {
+    pub fn wrap_term<A: Annotation>(self, mut term: Term<A>) -> Term<A> {
         match &mut term.node {
             AstNode::OpSequence {ops, value: _} => {
                 ops.push_op(self);
@@ -180,8 +191,9 @@ impl SimpleOp {
     }
 }
 
-impl<A: Default + Clone> Op<A> {
-    pub fn apply<'expr>(&'expr self, value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>> {
+impl<A: Annotation> Op<A> {
+    pub fn apply<'expr>(&'expr self, value: Value<'expr, A>)
+            -> Result<Value<'expr, A>, &'expr Term<A>> {
         let error_msg = "internal error: type mismatch passed check";
         match (&self, value) {
             (Op::Catch(catch), Value::Exception) => Err(catch.as_ref()),
@@ -218,7 +230,7 @@ impl SimpleOpVec for Vec<SimpleOp> {
     }
 }
 
-impl<'expr, A: Default + Clone> OpSequence<'expr, A> for VecDeque<&'expr Op<A>> {
+impl<'expr, A: Annotation> OpSequence<'expr, A> for VecDeque<&'expr Op<A>> {
     fn push_op_front(&mut self, value: &'expr Op<A>) -> isize {
         // todo: try to collapse
         self.push_front(value);
@@ -232,18 +244,23 @@ impl<'expr, A: Default + Clone> OpSequence<'expr, A> for VecDeque<&'expr Op<A>> 
         1
     }
 
-    fn apply<'a>(&'a mut self, mut value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>> {
+    fn apply<'a>(&'a mut self, mut value: Value<'expr, A>)
+            -> (isize, Result<Value<'expr, A>, &'expr Term<A>>) {
+        let mut popped_count: isize = 0;
         while let Some(op) = self.pop_front() {
-            match op.apply(value)? {
-                result => value = result,
+            popped_count = popped_count.checked_sub(1).expect("overflow");
+            match op.apply(value) {
+                Ok(result) => value = result,
+                err@Err(_) => return (popped_count, err)
             }
         };
-        Ok(value)
+        (popped_count, Ok(value))
     }
 }
 
 impl SimpleOpSlice for [SimpleOp] {
-    fn apply<'expr>(&'expr self, mut value: Value<'expr>) -> Value<'expr> {
+    fn apply<'expr, A: Annotation>(&'expr self, mut value: Value<'expr, A>)
+            -> Value<'expr, A> {
         if value.is_exception() {
             return value;
         }
@@ -256,7 +273,7 @@ impl SimpleOpSlice for [SimpleOp] {
     }
 }
 
-impl<'expr, A: Default + Clone> DelayedAction<'expr, A> {
+impl<'expr, A: Annotation> DelayedAction<'expr, A> {
     // Requires SingleOp variant
     // Mutates, then returns the result for possible chaining
     pub fn single_to_deque(&mut self) -> &mut Self {
@@ -281,37 +298,73 @@ impl<'expr, A: Default + Clone> DelayedAction<'expr, A> {
             Self::SingleOp(_) => 1,
             Self::SimpleOpSlice(_) => 1,
             Self::OpVecDeque(deque) => deque.len() as isize,
+            Self::Apply0(_) => 1,
+            Self::Apply1(_) => 1,
+            Self::RestoreBindings(_) => 1,
         }
     }
 }
 
-impl<'expr, A: Default + Clone> ActionQueue<'expr, A> {
+impl<'expr, A: Annotation> Debug for DelayedAction<'expr, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SimpleOpSlice(inner) =>
+                f.debug_tuple("SimpleOpSlice").field(inner).finish(),
+            Self::SingleOp(inner) =>
+                f.debug_tuple("SimpleOp").field(inner).finish(),
+            Self::OpVecDeque(deque) =>
+                f.debug_tuple("OpVecDeque")
+                    .field(&AbridgedDebugDeque::new(deque, 10)).finish(),
+            Self::Apply1(inner) =>
+                f.debug_tuple("Apply1").field(inner).finish(),
+            Self::Apply0(inner) =>
+                f.debug_tuple("Apply0").field(inner).finish(),
+            Self::RestoreBindings(inner) =>
+                f.debug_tuple("RestoreBindings").field(inner).finish(),
+        }
+    }
+}
+
+impl<'expr, A: Annotation> ActionQueue<'expr, A> {
+    fn check_invariants(&self) {
+        // These may be in enough of a hot loop to warrant being debug asserts
+        assert!(self.effective_size >= self.queue.len(), "{} < {}: {:?}",
+                self.effective_size, self.queue.len(), self.queue);
+        if self.effective_size > self.effective_size_limit {
+            // Pretty print is nice but often too expanded
+            panic!("{} > {}: {:?}", self.effective_size, self.effective_size_limit, self)
+        }
+    }
+
     pub fn new(effective_size_limit: usize) -> Self {
         Self {queue: VecDeque::new(), effective_size_limit, effective_size: 0}
     }
 
     pub fn push_action_front(&mut self, value: DelayedAction<'expr, A>) -> isize {
-        let result = match value {
-            DelayedAction::SingleOp(op) => self.push_op_front(op),
-            action@DelayedAction::OpVecDeque(_) => {
+        let result = match (value, self.queue.front()) {
+            (DelayedAction::SingleOp(op), _) => self.push_op_front(op),
+            (action@DelayedAction::OpVecDeque(_), _) => {
                 let result = action.effective_size();
                 self.queue.push_front(action);
                 result
             },
-            action@DelayedAction::SimpleOpSlice(_) => {
+            // If there are two subsequent binding restores then the front one would be shadowed by
+            // the second anyway - this helps for a true tail call optimization
+            (DelayedAction::RestoreBindings(_), Some(DelayedAction::RestoreBindings(_))) => 0,
+            (action, _) => {
                 self.queue.push_front(action);
                 1
-            },
+            }
         };
         self.effective_size = self.effective_size.checked_add_signed(result)
             .expect("logic error or overflow");
-        assert!(self.effective_size <= self.effective_size_limit,
-                "queue exceeded size limit of {:?}", self.effective_size_limit);
+        self.check_invariants();
         result
     }
 
     #[allow(unused)]
     pub fn push_action_back(&mut self, value: DelayedAction<'expr, A>) -> isize {
+        self.check_invariants();
         let result = match value {
             DelayedAction::SingleOp(op) => self.push_op_back(op),
             action@DelayedAction::OpVecDeque(_) => {
@@ -319,15 +372,14 @@ impl<'expr, A: Default + Clone> ActionQueue<'expr, A> {
                 self.queue.push_back(action);
                 result
             },
-            action@DelayedAction::SimpleOpSlice(_) => {
+            action => {
                 self.queue.push_back(action);
                 1
             },
         };
         self.effective_size = self.effective_size.checked_add_signed(result)
             .expect("logic error or overflow");
-        assert!(self.effective_size <= self.effective_size_limit,
-                "queue exceeded size limit of {:?}", self.effective_size_limit);
+        self.check_invariants();
         result
     }
 
@@ -357,29 +409,117 @@ impl<'expr, A: Default + Clone> ActionQueue<'expr, A> {
         }
     }
 
-    pub fn apply<'a>(&'a mut self, value: Value<'expr>) -> Result<Value<'expr>, &'expr Term<A>> {
+    pub fn apply(&mut self, bindings: &mut Bindings<'expr, A>, value: Value<'expr, A>)
+            -> Result<Value<'expr, A>, &'expr Term<A>> {
+        let result = self.apply_impl(bindings, value);
+        self.check_invariants();
+        result
+    }
+
+    fn apply_impl(&mut self, bindings: &mut Bindings<'expr, A>, value: Value<'expr, A>)
+            -> Result<Value<'expr, A>, &'expr Term<A>> {
         let mut current = value;
         while let Some(action) = self.queue.front_mut() {
             match action {
                 DelayedAction::SingleOp(op) => {
                     let op = *op;
                     self.queue.pop_front();
+                    self.effective_size = self.effective_size.checked_sub(1)
+                        .expect("logic error");
                     current = op.apply(current)?;
+                    self.check_invariants();
                 },
                 DelayedAction::SimpleOpSlice(ops) => {
                     let ops = *ops;
                     self.queue.pop_front();
+                    self.effective_size = self.effective_size.checked_sub(1)
+                        .expect("logic error");
                     current = ops.apply(current);
+                    self.check_invariants();
                 },
                 DelayedAction::OpVecDeque(ops) => {
-                    current = ops.apply(current)?;
-                    // If the above apply did not return Err, then it exhausted the deque
-                    assert!(ops.is_empty());
+                    let (reduced, result) = ops.apply(current);
+                    assert!(reduced <= 0, "{reduced}");
+                    self.effective_size = self.effective_size.checked_add_signed(reduced)
+                        .expect("logic error or overflow");
+                    match result {
+                        err@Err(_) => {
+                            if ops.is_empty() {
+                                self.queue.pop_front();
+                            }
+                            return err;
+                        },
+                        Ok(v) => {
+                            current = v;
+                            // If the above apply did not return Err, then it exhausted the deque
+                            assert!(ops.is_empty());
+                            self.queue.pop_front();
+                            self.check_invariants();
+                        }
+                    };
+                },
+                DelayedAction::Apply1(term) => {
+                    if current.is_exception() {
+                        self.queue.pop_front();
+                        self.effective_size = self.effective_size.checked_sub(1)
+                            .expect("logic error");
+                        self.check_invariants();
+                        continue;
+                    }
+                    let term = *term;
+                    match current {
+                        Value::Unary(f) => *action = DelayedAction::Apply0(f),
+                        _ => type_panic(),
+                    };
+                    return Err(term);
+                },
+                DelayedAction::Apply0(f) => {
+                    if current.is_exception() {
+                        self.queue.pop_front();
+                        self.effective_size = self.effective_size.checked_sub(1)
+                            .expect("logic error");
+                        self.check_invariants();
+                        continue;
+                    }
+                    // Slight awkwardness here due to mixture of refs and ownership - could also pop
+                    // earlier in this case and use that value, but that would lead, at least in
+                    // code, to matching twice, with the second match assuming cases were eliminated
+                    // in the first.
+                    let term = f.term;
+                    let mut eval_bindings = mem::take(&mut f.bindings);
+                    if eval_bindings.insert(f.var.clone(), current.into()).is_some() {
+                        type_panic();
+                    }
+                    let result = DelayedAction::RestoreBindings(
+                        mem::replace(bindings, eval_bindings));
                     self.queue.pop_front();
+                    self.effective_size = self.effective_size.checked_sub(1)
+                        .expect("logic error");
+                    self.push_action_front(result);
+                    return Err(term);
+                },
+                DelayedAction::RestoreBindings(orig_bindings) => {
+                    // Still need to do this in case of an exception
+                    mem::swap(bindings, orig_bindings);
+                    // current is unchanged
+                    self.queue.pop_front();
+                    self.effective_size = self.effective_size.checked_sub(1)
+                        .expect("logic error");
+                    self.check_invariants();
                 }
             }
         };
         Ok(current)
+    }
+}
+
+impl<'expr, A: Annotation> Debug for ActionQueue<'expr, A> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActionQueue")
+            .field("queue", &AbridgedDebugDeque::new(&self.queue, 10))
+            .field("effective_size_limit", &self.effective_size_limit)
+            .field("effective_size", &self.effective_size)
+            .finish()
     }
 }
 
@@ -411,7 +551,7 @@ mod type_check {
         }
     }
 
-    impl<A: Default + Clone> ComputeOpType for Op<A> {
+    impl<A: Annotation> ComputeOpType for Op<A> {
         fn compute_type(&self, inner_type: Option<TypeExpr>, bindings: &mut TypeBindings) -> TypeCheckResult {
             match (self, inner_type) {
                 (Self::Simple(op), inner_type) => op.compute_type(inner_type, bindings),

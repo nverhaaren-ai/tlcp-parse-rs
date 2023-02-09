@@ -14,8 +14,9 @@ lalrpop_mod!(expr_parser);
 use std::borrow::{Borrow, Cow};
 use std::cell::RefCell;
 use std::error::Error;
+use std::fmt::Debug;
 use std::rc::Rc;
-use crate::ast::Expr;
+use crate::ast::{Expr, ExprAnnotation, Term};
 use crate::parser::Lines;
 use crate::value::Bindings;
 
@@ -72,38 +73,43 @@ impl ParsedExpr {
         self.0.compute_type()
     }
 
-    pub fn evaluate(&self) -> Value {
+    pub fn evaluate(&self) -> ExprValue {
         let mut bindings = Bindings::new();
         bindings.insert(Identifier("#arg".into()), Value::Option(None).into());
         unwrap_or_clone(self.0.evaluate_impl(&mut bindings))
     }
 
-    pub fn evaluate_arg(&self, arg: u64) -> Value {
+    pub fn evaluate_arg(&self, arg: u64) -> ExprValue {
         let mut bindings = Bindings::new();
         bindings.insert(Identifier("#arg".into()), Value::Option(Some(Value::Nat(arg).into())).into());
         unwrap_or_clone(self.0.evaluate_impl(&mut bindings))
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct Unary<'expr> {
-    var: &'expr Identifier,
-    expr: &'expr Expr,
-    bindings: Bindings<'expr>,
+// Expect this trait to become more complex soon...
+pub trait Annotation: Default + Clone + Debug {}
+
+#[derive(Clone)]
+pub struct Unary<'expr, A: Annotation> {
+    pub(crate) var: &'expr Identifier,
+    pub(crate) term: &'expr Term<A>,
+    pub(crate) bindings: Bindings<'expr, A>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub enum Value<'expr> {
+#[derive(Clone, Default)]
+pub enum Value<'expr, A: Annotation> {
     Nat(u64),
-    Option(Option<Box<Value<'expr>>>),
-    Ref(Rc<RefCell<Value<'expr>>>),
+    Option(Option<Box<Value<'expr, A>>>),
+    Ref(Rc<RefCell<Value<'expr, A>>>),
     #[default]
     Unit,
-    Unary(Unary<'expr>),
+    Unary(Unary<'expr, A>),
     Exception,
 }
 
-impl<'expr> Value<'expr> {
+pub type ExprValue<'expr> = Value<'expr, ExprAnnotation>;
+
+impl<'expr, A: Annotation> Value<'expr, A> {
     #[inline]
     pub fn is_exception(&self) -> bool {
         match self {
@@ -126,7 +132,7 @@ pub enum TypeExpr {
 mod tests {
     use super::*;
     fn basic_framework(input: &str, expected_type: Option<TypeExpr>,
-                 value_matcher: impl FnOnce(&Value) -> bool, print: bool) {
+                 value_matcher: impl FnOnce(&ExprValue) -> bool, print: bool) {
         let result = Parser::new().parse(input).unwrap();
         let t = result.compute_type().unwrap();
         if print {
@@ -203,6 +209,19 @@ mod tests {
             false
         )
     }
+
+    #[test]
+    fn debug_self_ref_unary() {
+        let input = "[rf: (Ref (Unit -> Unit)) <- (ref {u: Unit . u})
+                           ($ (:= rf {u: Unit . ((! rf) u)}) () (! rf))
+                           ]";
+        let result = Parser::new().parse(input).unwrap();
+        result.compute_type().unwrap();
+        format!("{:?}", result.evaluate());
+    }
+
+    // TODO: test case for exceptions with apply (not evaluating arg if fn expression has exception,
+    // not trying to pass exception in as arg, correctly restoring bingins in case of exception
     // use super::*;
 
     // #[test]

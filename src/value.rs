@@ -1,51 +1,41 @@
+mod formatting;
+
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::mem;
 use std::rc::Rc;
-use itertools::Itertools;
-use crate::ast::{Expr, ExprNode};
+use crate::ast::{Expr, ExprAnnotation, ExprNode};
 use crate::ast::op_sequence::{ActionQueue, DelayedAction};
-use crate::{Identifier, Unary, Value};
+use crate::{Annotation, ExprValue, Identifier, Unary, Value};
 use crate::common::RcUtils;
+use crate::value::formatting::{ContextWrapped, FormattingContext};
 
-pub type Bindings<'expr> = HashMap<Identifier, Rc<Value<'expr>>>;
+pub type Bindings<'expr, A> = HashMap<Identifier, Rc<Value<'expr, A>>>;
 
-impl<'expr> Display for Unary<'expr> {
+impl<A: Annotation> Display for Unary<'_, A> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        if !self.bindings.is_empty() {
-            let mut items: Vec<_> = self.bindings.iter().collect();
-            items.sort_by_key(|(id, _)| *id);
-            let bindings_str = items
-                .iter()
-                .map(|(id, val)| format!("{id} <- {val}"))
-                .join("; ");
-
-            write!(f, "{{{} . {} [{bindings_str}]}}", self.var, self.expr)
-        } else {
-            write!(f, "{{{} . {}}}", self.var, self.expr)
-        }
+        let context: FormattingContext<'_, A> = FormattingContext::new();
+        let context: RefCell<_> = context.into();
+        let wrapped = ContextWrapped::new(self, &context);
+        std::fmt::Display::fmt(&wrapped, f)
     }
 }
 
-impl Display for Value<'_> {
+impl<A: Annotation> Display for Value<'_, A> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Nat(x) => write!(f, "{x}"),
-            Self::Option(Some(val)) => write!(f, "(SOME {val})"),
-            Self::Option(None) => write!(f, "NONE"),
-            Self::Ref(cell) => write!(f, "(ref {})", cell.as_ref().borrow()),
-            Self::Unit => write!(f, "()"),
-            Self::Unary(val) => write!(f, "{val}"),
-            Self::Exception => write!(f, ":-/"),
-        }
+        let context: FormattingContext<'_, A> = FormattingContext::new();
+        let context: RefCell<_> = context.into();
+        let wrapped = ContextWrapped::new(self, &context);
+        std::fmt::Display::fmt(&wrapped, f)
     }
 }
 
 const QUEUE_SIZE_LIMIT: usize = 8 * 1024;
 
 impl Expr {
-    fn map_inner<'expr, F>(mut v: Rc<Value<'expr>>, f: F) -> Rc<Value<'expr>>
-    where F: FnOnce(Value<'expr>) -> Value<'expr> {
+    fn map_inner<'expr, F>(mut v: Rc<ExprValue<'expr>>, f: F) -> Rc<ExprValue<'expr>>
+    where F: FnOnce(ExprValue<'expr>) -> ExprValue<'expr> {
         match *v {
             Value::Exception => v,
             _ => {
@@ -57,7 +47,8 @@ impl Expr {
         }
     }
 
-    pub fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr>) -> Rc<Value<'expr>> {
+    pub fn evaluate_impl<'expr>(&'expr self, bindings: &mut Bindings<'expr, ExprAnnotation>)
+            -> Rc<ExprValue<'expr>> {
         // println!("evaluating {self:?} ...");
         let error_msg = "internal error: type mismatch passed check";
         let mut current = self;
@@ -122,7 +113,7 @@ impl Expr {
                             .collect();
                         Value::Unary(Unary {
                             var,
-                            expr: &result.as_ref(),
+                            term: &result.as_ref(),
                             bindings: limited_bindings,
                         }).into()
                     },
@@ -139,26 +130,13 @@ impl Expr {
                     }
 
                     ExprNode::Apply { func, arg } => {
-                        let func_v = func.evaluate_impl(bindings);
-                        match func_v.as_ref() {
-                            Value::Unary(Unary { var, expr: parse_result, bindings: func_bindings }) => {
-                                let arg_v = arg.evaluate_impl(bindings);
-                                match *arg_v {
-                                    Value::Exception => arg_v,
-                                    _ => {
-                                        let mut eval_bindings = func_bindings.clone();
-                                        assert!(eval_bindings.insert((*var).clone(), arg_v).is_none(), "{error_msg}");
-                                        parse_result.evaluate_impl(&mut eval_bindings)
-                                    }
-                                }
-                            },
-                            Value::Exception => func_v,
-                            _ => panic!("{error_msg}"),
-                        }
+                        delayed_actions.push_action_front(DelayedAction::Apply1(arg.as_ref()));
+                        current = func.as_ref();
+                        continue;
                     }
                 }
             };
-            match Rc::try_map_inner(result, |v| delayed_actions.apply(v)) {
+            match Rc::try_map_inner(result, |v| delayed_actions.apply(bindings, v)) {
                 Ok(result) => {
                     // println!("evaluated to {result:?}");
                     return result

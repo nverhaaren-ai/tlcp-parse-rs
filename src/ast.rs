@@ -3,16 +3,16 @@ pub mod op_sequence;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
-use std::fmt::{Display, Formatter};
+use std::fmt::{Debug, Display, Formatter};
 use std::rc::Rc;
 use itertools::Itertools;
 use crate::ast::op_sequence::{Op, SimpleOp};
-use crate::{ExpectedType, Identifier, TypeError, TypeExpr, TypeCheckResult};
+use crate::{ExpectedType, Identifier, TypeError, TypeExpr, TypeCheckResult, Annotation};
 
 pub use type_check::Bindings as TypeBindings;
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub enum AstNode<A: Default + Clone=()> {
+pub enum AstNode<A: Annotation> {
     Identifier(Identifier),
     GlobalArg,
 
@@ -36,13 +36,14 @@ pub enum AstNode<A: Default + Clone=()> {
 }
 
 #[derive(Eq, PartialEq, Clone, Debug)]
-pub struct Term<A: Default + Clone=()> {
+pub struct Term<A: Annotation> {
     pub node: AstNode<A>,
     pub annotation: A,
 }
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
 pub type ExprAnnotation = Rc<UnboundIdentifiers>;
+impl Annotation for ExprAnnotation {}
 
 pub type Expr = Term<ExprAnnotation>;
 pub type ExprNode = AstNode<ExprAnnotation>;
@@ -88,7 +89,7 @@ impl Expr {
     }
 }
 
-impl<A: Default + Clone> Term<A> {
+impl<A: Annotation> Term<A> {
     pub fn wrap(mut self) -> Box<Self> {
         match &mut self.node {
             AstNode::OpSequence {ops, value: _} => ops.shrink_to_fit(),
@@ -121,7 +122,7 @@ impl Display for TypeExpr {
     }
 }
 
-impl Display for ExprNode {
+impl<A: Annotation> Display for AstNode<A> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Identifier(id) => write!(f, "{id}"),
@@ -137,7 +138,7 @@ impl Display for ExprNode {
                 for op in ops {
                     op.fmt_front_wrap(f)?;
                 }
-                value.fmt(f)?;
+                std::fmt::Display::fmt(&value, f)?;
                 for op in ops.iter().rev() {
                     op.fmt_back_wrap(f)?;
                 }
@@ -162,9 +163,9 @@ impl Display for ExprNode {
     }
 }
 
-impl Display for Expr {
+impl<A: Annotation> Display for Term<A> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        self.node.fmt(f)
+        std::fmt::Display::fmt(&self.node, f)
     }
 }
 
@@ -194,7 +195,7 @@ mod type_check {
     use crate::ast::op_sequence::ComputeOpType;
 
     pub type Bindings = HashMap<Identifier, TypeExpr>;
-    impl<A: Default + Clone> Term<A> {
+    impl<A: Annotation> Term<A> {
         pub fn compute_type(&self) -> TypeCheckResult {
             let mut bindings = Bindings::new();
             self.compute_type_impl(&mut bindings)

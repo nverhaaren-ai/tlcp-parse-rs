@@ -1,3 +1,6 @@
+## Interpreter Version 0.2.3
+Further recursion improvements, including tail recursion optimization in some cases.
+
 ## Interpreter Version 0.2.2
 Further recursion improvements.
 
