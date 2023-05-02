@@ -1,6 +1,7 @@
 use logos::Logos;
 
 #[derive(Logos, Debug, PartialEq)]
+#[logos(skip r"[ \t\n\r\f]+")]
 enum Token {
     // Bound expression
     #[token("(")]
@@ -84,9 +85,4 @@ enum Token {
     // Identifier
     #[regex("[a-zA-Z_][a-zA-Z0-9_]*")]
     Identifier,
-
-    #[error]
-    // Ignore whitespace
-    #[regex(r"[ \t\n\r\f]+", logos::skip)]
-    Error,
 }

@@ -42,23 +42,49 @@ pub struct Term<A: Annotation> {
 }
 
 pub type UnboundIdentifiers = HashSet<Identifier>;
-pub type ExprAnnotation = Rc<UnboundIdentifiers>;
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ExprAnnotation {
+    pub unbound_identifiers: Rc<UnboundIdentifiers>,
+    pub id: usize,
+}
 impl Annotation for ExprAnnotation {}
 
 pub type Expr = Term<ExprAnnotation>;
 pub type ExprNode = AstNode<ExprAnnotation>;
 
-impl Expr {
-    pub fn new(node: ExprNode, unbound: Rc<UnboundIdentifiers>) -> Self {
-        Self{node, annotation: unbound}
+#[derive(Debug, Copy, Clone, Default)]
+pub struct ExprBuilder(usize);
+
+impl ExprAnnotation {
+    pub(crate) fn new(unbound_identifiers: Rc<UnboundIdentifiers>, id: usize) -> Self {
+        Self { unbound_identifiers, id }
+    }
+}
+
+impl ExprBuilder {
+    fn next_id(&mut self) -> usize {
+        let result = self.0;
+        self.0 += 1;
+        result
     }
 
-    pub fn new_leaf(node: ExprNode) -> Self {
+    pub fn make_expr(&mut self, node: ExprNode, unbound: Rc<UnboundIdentifiers>) -> Expr {
+        Expr{node, annotation: ExprAnnotation::new(unbound, self.next_id())}
+    }
+
+    pub fn make_leaf(&mut self, node: ExprNode) -> Expr {
         // TASK: potential parse time perf improvement by using an option for the identifiers.
-        Self::new(node, UnboundIdentifiers::new().into())
+        self.make_expr(node, UnboundIdentifiers::new().into())
+    }
+}
+
+impl Expr {
+    pub(crate) fn new_id(mut self, builder: &mut ExprBuilder) -> Self {
+        self.annotation.id = builder.next_id();
+        self
     }
 
-    pub fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
+    pub(crate) fn unbound_union(left: Rc<UnboundIdentifiers>, right: Rc<UnboundIdentifiers>)
             -> Rc<UnboundIdentifiers> {
         // These methods contain a double check since we don't want to clone to get a mutable
         // reference until needed, not sure about the best way to avoid that.
@@ -80,7 +106,7 @@ impl Expr {
         }
     }
 
-    pub fn drop_bound(mut ids: Rc<UnboundIdentifiers>, id: &Identifier)
+    pub(crate) fn drop_bound(mut ids: Rc<UnboundIdentifiers>, id: &Identifier)
             -> Rc<UnboundIdentifiers> {
         if ids.contains(id) {
             Rc::make_mut(&mut ids).remove(id);
@@ -90,6 +116,8 @@ impl Expr {
 }
 
 impl<A: Annotation> Term<A> {
+    /// Wrap in a box so that it can be used by another term. If an OpSequence, shrink_to_fit as no
+    /// more ops will be added.
     pub fn wrap(mut self) -> Box<Self> {
         match &mut self.node {
             AstNode::OpSequence {ops, value: _} => ops.shrink_to_fit(),

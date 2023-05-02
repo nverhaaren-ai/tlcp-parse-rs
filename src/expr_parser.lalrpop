@@ -1,10 +1,10 @@
 use std::iter;
 use std::rc::Rc;
 use crate::{Identifier, TypeExpr};
-use crate::ast::{ExprNode, Expr, UnboundIdentifiers};
+use crate::ast::{ExprNode, Expr, UnboundIdentifiers, ExprBuilder};
 use crate::ast::op_sequence::{Op, SimpleOp};
 
-grammar;
+grammar<'b>(builder: &'b mut ExprBuilder);
 
 match {
     "(",
@@ -63,66 +63,80 @@ TypeExpr: TypeExpr = {
 };
 
 pub Expr: Expr = {
-    <id:Identifier> => Expr::new(ExprNode::Identifier(id.clone()), Rc::new(iter::once(id).collect())),
-    "#arg" => Expr::new_leaf(ExprNode::GlobalArg),
+    <id:Identifier> => builder.make_expr(ExprNode::Identifier(id.clone()), Rc::new(iter::once(id).collect())),
+    "#arg" => builder.make_leaf(ExprNode::GlobalArg),
 
-    "0" => Expr::new_leaf(ExprNode::Zero),
-    "(" ")" => Expr::new_leaf(ExprNode::Unit),
-    "(" "SOME" <r:Expr> ")" => SimpleOp::Some.wrap_term(<>),
-    "(" "NONE" <TypeExpr> ")" => Expr::new_leaf(ExprNode::None(<>)),
-    "(" "ref" <r:Expr> ")" => SimpleOp::Ref.wrap_term(<>),
-    ":-/" => Expr::new_leaf(ExprNode::Exception),
+    "0" => builder.make_leaf(ExprNode::Zero),
+    "(" ")" => builder.make_leaf(ExprNode::Unit),
+    "(" "SOME" <r:Expr> ")" => SimpleOp::Some.wrap_term(<>).new_id(builder),
+    "(" "NONE" <TypeExpr> ")" => builder.make_leaf(ExprNode::None(<>)),
+    "(" "ref" <r:Expr> ")" => SimpleOp::Ref.wrap_term(<>).new_id(builder),
+    ":-/" => builder.make_leaf(ExprNode::Exception),
 
-    "(" "++" <r:Expr> ")" => SimpleOp::Add(1).wrap_term(<>),
-    "(" "--" <r:Expr> ")" => SimpleOp::Subtract(1).wrap_term(<>),
-    "(" "?" <r:Expr> ")" => SimpleOp::UnwrapOption.wrap_term(<>),
-    "(" "!" <r:Expr> ")" => SimpleOp::ReadRef.wrap_term(<>),
+    "(" "++" <r:Expr> ")" => SimpleOp::Add(1).wrap_term(<>).new_id(builder),
+    "(" "--" <r:Expr> ")" => SimpleOp::Subtract(1).wrap_term(<>).new_id(builder),
+    "(" "?" <r:Expr> ")" => SimpleOp::UnwrapOption.wrap_term(<>).new_id(builder),
+    "(" "!" <r:Expr> ")" => SimpleOp::ReadRef.wrap_term(<>).new_id(builder),
     "(" ":=" <ref_:Expr> <value:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(ref_.annotation.clone(), value.annotation.clone());
-            Expr::new(ExprNode::WriteRef{ref_: ref_.wrap(), value: value.wrap()}, unbound)
+            let unbound = Expr::unbound_union(
+                ref_.annotation.unbound_identifiers.clone(),
+                value.annotation.unbound_identifiers.clone()
+            );
+            builder.make_expr(ExprNode::WriteRef{ref_: ref_.wrap(), value: value.wrap()}, unbound)
         },
     "(" "|" <try_:Expr> <catch:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(try_.annotation.clone(), catch.annotation.clone());
-            let mut result = Op::Catch(catch.wrap()).wrap_term(try_);
-            result.annotation = unbound;
+            let unbound = Expr::unbound_union(
+                try_.annotation.unbound_identifiers.clone(),
+                catch.annotation.unbound_identifiers.clone()
+            );
+            let mut result = Op::Catch(catch.wrap()).wrap_term(try_).new_id(builder);
+            result.annotation.unbound_identifiers = unbound;
             result
         },
     "(" "ifz" <cond:Expr> <then:Expr> <else_:Expr> ")" =>
         {
             let unbound = Expr::unbound_union(
-                cond.annotation.clone(),
-                Expr::unbound_union(then.annotation.clone(), else_.annotation.clone())
+                cond.annotation.unbound_identifiers.clone(),
+                Expr::unbound_union(
+                    then.annotation.unbound_identifiers.clone(),
+                    else_.annotation.unbound_identifiers.clone()
+                )
             );
-            let mut result = Op::Ifz {then: then.wrap(), else_: else_.wrap()}.wrap_term(cond);
-            result.annotation = unbound;
+            let mut result = Op::Ifz {then: then.wrap(), else_: else_.wrap()}.wrap_term(cond).new_id(builder);
+            result.annotation.unbound_identifiers = unbound;
             result
         },
     "[" <var:Identifier> ":" <type_:TypeExpr> "<-" <value:Expr> <result:Expr> "]" =>
         {
             let unbound = Expr::drop_bound(Expr::unbound_union(
-                value.annotation.clone(), result.annotation.clone()), &var);
-            Expr::new(ExprNode::Let{var, type_, value: value.wrap(), result: result.wrap()}, unbound)
+                value.annotation.unbound_identifiers.clone(),
+                result.annotation.unbound_identifiers.clone()
+            ), &var);
+            builder.make_expr(ExprNode::Let{var, type_, value: value.wrap(), result: result.wrap()}, unbound)
         },
     "{" <var:Identifier> ":" <type_:TypeExpr> "." <result:Expr> "}" =>
         {
-            let unbound = Expr::drop_bound(result.annotation.clone(), &var);
-            Expr::new(ExprNode::Unary{var, type_, result: result.wrap()}, unbound)
+            let unbound = Expr::drop_bound(result.annotation.unbound_identifiers.clone(), &var);
+            builder.make_expr(ExprNode::Unary{var, type_, result: result.wrap()}, unbound)
         },
     "(" "$" <mut rs:Exprs> ")" => {
             rs.shrink_to_fit();
             let mut unbound = Rc::new(UnboundIdentifiers::new());
             for result in rs.iter() {
-                unbound = Expr::unbound_union(unbound, result.annotation.clone());
+                unbound = Expr::unbound_union(unbound, result.annotation.unbound_identifiers.clone());
             };
-            Expr::new(ExprNode::Multi(rs), unbound)
+            builder.make_expr(ExprNode::Multi(rs), unbound)
         },
 
     "(" <func:Expr> <arg:Expr> ")" =>
         {
-            let unbound = Expr::unbound_union(func.annotation.clone(), arg.annotation.clone());
-            Expr::new(ExprNode::Apply{func: func.wrap(), arg: arg.wrap()}, unbound)
+            let unbound = Expr::unbound_union(
+                func.annotation.unbound_identifiers.clone(),
+                arg.annotation.unbound_identifiers.clone()
+            );
+            builder.make_expr(ExprNode::Apply{func: func.wrap(), arg: arg.wrap()}, unbound)
         },
 };
 

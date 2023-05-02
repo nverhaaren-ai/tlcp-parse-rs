@@ -168,7 +168,9 @@ impl SimpleOp {
         })
     }
 
-    pub fn wrap_term<A: Annotation>(self, mut term: Term<A>) -> Term<A> {
+    pub(crate) fn wrap_term<A: Annotation>(self, mut term: Term<A>) -> Term<A> {
+        // Used by the parser to handle when an operation syntactically wraps a term, but a
+        // reduction may be possible.
         match &mut term.node {
             AstNode::OpSequence {ops, value: _} => {
                 ops.push_op(self);
@@ -207,7 +209,7 @@ impl<A: Annotation> Op<A> {
         }
     }
 
-    pub fn wrap_term(self, term: Term<A>) -> Term<A> {
+    pub(crate) fn wrap_term(self, term: Term<A>) -> Term<A> {
         match &self {
             Op::Simple(op) => op.wrap_term(term),
             _ => term.wrap_with_node(|term| AstNode::SingleOp {op: self, value: term}),

@@ -108,7 +108,7 @@ impl Expr {
                         }
                     },
                     ExprNode::Unary { var, type_: _, result } => {
-                        let limited_bindings = current.annotation.iter()
+                        let limited_bindings = current.annotation.unbound_identifiers.iter()
                             .map(|id| (id.clone(), bindings.get(id).expect(error_msg).clone()))
                             .collect();
                         Value::Unary(Unary {

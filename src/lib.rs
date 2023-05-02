@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::Debug;
 use std::rc::Rc;
-use crate::ast::{Expr, ExprAnnotation, Term};
+use crate::ast::{Expr, ExprAnnotation, Term, ExprBuilder};
 use crate::parser::Lines;
 use crate::value::Bindings;
 
@@ -30,7 +30,7 @@ impl Parser {
     pub fn parse<'input>(&self, input: &'input str)
                          -> Result<ParsedExpr, impl Error + 'input> {
         let lines = Lines::for_str(input);
-        self.0.parse(input.borrow())
+        self.0.parse(&mut ExprBuilder::default(), input.borrow())
             .map(|expr| ParsedExpr(expr))
             .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
     }
@@ -87,7 +87,7 @@ impl ParsedExpr {
 }
 
 // Expect this trait to become more complex soon...
-pub trait Annotation: Default + Clone + Debug {}
+pub trait Annotation: Clone + Debug {}
 
 #[derive(Clone)]
 pub struct Unary<'expr, A: Annotation> {
