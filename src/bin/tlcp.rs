@@ -8,7 +8,7 @@ struct ArgumentError;
 
 impl Display for ArgumentError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("error: expected exactly one argument")
+        f.write_str("error: expected one or two arguments")
     }
 }
 

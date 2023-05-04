@@ -6,12 +6,13 @@ use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
 use std::rc::Rc;
 use itertools::Itertools;
+use serde::{Deserialize, Serialize};
 use crate::ast::op_sequence::{Op, SimpleOp};
 use crate::{ExpectedType, Identifier, TypeError, TypeExpr, TypeCheckResult, Annotation};
 
 pub use type_check::Bindings as TypeBindings;
 
-#[derive(Eq, PartialEq, Clone, Debug)]
+#[derive(Eq, PartialEq, Clone, Debug, Serialize, Deserialize)]
 pub enum AstNode<A: Annotation> {
     Identifier(Identifier),
     GlobalArg,
@@ -35,7 +36,7 @@ pub enum AstNode<A: Annotation> {
     Apply{func: Box<Term<A>>, arg: Box<Term<A>>},  // (func arg)
 }
 
-#[derive(Eq, PartialEq, Clone, Debug)]
+#[derive(Eq, PartialEq, Clone, Debug, Serialize, Deserialize)]
 pub struct Term<A: Annotation> {
     pub node: AstNode<A>,
     pub annotation: A,
@@ -118,7 +119,7 @@ impl Expr {
 impl<A: Annotation> Term<A> {
     /// Wrap in a box so that it can be used by another term. If an OpSequence, shrink_to_fit as no
     /// more ops will be added.
-    pub fn wrap(mut self) -> Box<Self> {
+    pub(crate) fn wrap(mut self) -> Box<Self> {
         match &mut self.node {
             AstNode::OpSequence {ops, value: _} => ops.shrink_to_fit(),
             _ => (),
@@ -126,9 +127,46 @@ impl<A: Annotation> Term<A> {
         Box::new(self)
     }
 
-    pub fn wrap_with_node(self, f: impl FnOnce(Box<Self>) -> AstNode<A>) -> Self {
+    pub(crate) fn wrap_with_node(self, f: impl FnOnce(Box<Self>) -> AstNode<A>) -> Self {
         let annotation = self.annotation.clone();
         Term {node: f(self.wrap()), annotation}
+    }
+
+    pub fn map_annotations<B: Annotation>(self, f: &mut impl FnMut(A) -> B) -> Term<B> {
+        let Term { node, annotation } = self;
+        let annotation = f(annotation);
+        let node = match node {
+            AstNode::Identifier(id) => AstNode::Identifier(id),
+            AstNode::GlobalArg => AstNode::GlobalArg,
+            AstNode::Zero => AstNode::Zero,
+            AstNode::Unit => AstNode::Unit,
+            AstNode::None(expr) => AstNode::None(expr),
+            AstNode::Exception => AstNode::Exception,
+
+            AstNode::SingleOp { op, value } => AstNode::SingleOp {
+                op: op.map_annotations(f), value: value.map_annotations(f).into(),
+            },
+            AstNode::OpSequence { ops, value } => AstNode::OpSequence {
+                ops, value: value.map_annotations(f).into(),
+            },
+            AstNode::WriteRef { ref_, value } => AstNode::WriteRef {
+                ref_: ref_.map_annotations(f).into(), value: value.map_annotations(f).into(),
+            },
+            AstNode::Let { var, type_, value, result } => AstNode::Let {
+                var, type_,
+                value: value.map_annotations(f).into(),
+                result: result.map_annotations(f).into(),
+            },
+            AstNode::Unary { var, type_, result} => AstNode::Unary {
+                var, type_, result: result.map_annotations(f).into(),
+            },
+            AstNode::Multi(terms) =>
+                AstNode::Multi(terms.into_iter().map(|x| x.map_annotations(f)).collect()),
+            AstNode::Apply { func, arg } => AstNode::Apply {
+                func: func.map_annotations(f).into(), arg: arg.map_annotations(f).into()
+            },
+        };
+        Term { node, annotation }
     }
 }
 

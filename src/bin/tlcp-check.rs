@@ -1,12 +1,12 @@
 use std::{env, error, fs};
 use std::fmt::{Display, Formatter};
-use anyhow::{anyhow, Error, Result};
+use anyhow::{bail, Error, Result};
 use tlcp::{TypeExpr, Parser};
 
 fn process_args() -> Result<String> {
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        return Err(anyhow!("Expected exactly one arg").into())
+        bail!("expected exactly one arg");
     }
     let path = args.last().unwrap();
     Ok(fs::read_to_string(path)?)
@@ -37,7 +37,7 @@ fn parse_and_check_types(s: String) -> Result<Option<TypeExpr>> {
 }
 
 fn usage() {
-    eprintln!("Usage: tlcp-check PATH [ARG]");
+    eprintln!("Usage: tlcp-check PATH");
 }
 
 fn main() -> Result<()> {

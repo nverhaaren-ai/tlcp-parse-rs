@@ -1,5 +1,3 @@
-extern crate core;
-
 mod ast;
 mod value;
 #[allow(dead_code)]
@@ -11,12 +9,17 @@ mod parser;
 
 lalrpop_mod!(expr_parser);
 
+// FUTURE: rename this crate to tlcp-internal, have a separate more stable tlcp crate which is less
+// sensitive to internals (thus you see ParsedExpr rather than Expr, etc).
+pub use crate::ast::{Expr, ExprAnnotation, Term};
+
 use std::borrow::{Borrow, Cow};
 use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::Debug;
 use std::rc::Rc;
-use crate::ast::{Expr, ExprAnnotation, Term, ExprBuilder};
+use serde::{Deserialize, Serialize};
+use crate::ast::ExprBuilder;
 use crate::parser::Lines;
 use crate::value::Bindings;
 
@@ -29,14 +32,17 @@ impl Parser {
 
     pub fn parse<'input>(&self, input: &'input str)
                          -> Result<ParsedExpr, impl Error + 'input> {
+        self.parse_internal(input).map(|expr| ParsedExpr(expr))
+    }
+
+    pub fn parse_internal<'input>(&self, input: &'input str) -> Result<Expr, impl Error + 'input> {
         let lines = Lines::for_str(input);
         self.0.parse(&mut ExprBuilder::default(), input.borrow())
-            .map(|expr| ParsedExpr(expr))
             .map_err(|e| e.map_location(|loc| lines.convert_loc(loc)))
     }
 }
 
-#[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd)]
+#[derive(Eq, PartialEq, Clone, Debug, Hash, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Identifier(String);
 
 impl Identifier {
@@ -119,7 +125,7 @@ impl<'expr, A: Annotation> Value<'expr, A> {
     }
 }
 
-#[derive(Eq, PartialEq, Clone, Debug, Hash)]
+#[derive(Eq, PartialEq, Clone, Debug, Hash, Serialize, Deserialize)]
 pub enum TypeExpr {
     Nat,
     Option(Box<TypeExpr>),

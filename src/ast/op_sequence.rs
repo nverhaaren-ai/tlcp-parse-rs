@@ -3,13 +3,14 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt::{Debug, Display, Formatter};
 use std::{iter, mem};
+use serde::{Deserialize, Serialize};
 use crate::ast::{AstNode, Term, TypeBindings, TypeExpr};
 use crate::{Annotation, TypeCheckResult, Unary};
 use crate::common::{AbridgedDebugDeque, type_panic};
 use crate::Value;
 use crate::value::Bindings;
 
-#[derive(Debug, Eq, PartialEq, Clone)]
+#[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
 pub enum Op<A: Annotation> {
     Simple(SimpleOp),
     // Box to avoid recursive type
@@ -18,7 +19,7 @@ pub enum Op<A: Annotation> {
     Ifz {then: Box<Term<A>>, else_: Box<Term<A>>},  // ifz
 }
 
-#[derive(Debug, Eq, PartialEq, Clone, Copy)]
+#[derive(Debug, Eq, PartialEq, Clone, Copy, Serialize, Deserialize)]
 pub enum SimpleOp {
     Some,  // SOME
     Ref,  // ref
@@ -213,6 +214,17 @@ impl<A: Annotation> Op<A> {
         match &self {
             Op::Simple(op) => op.wrap_term(term),
             _ => term.wrap_with_node(|term| AstNode::SingleOp {op: self, value: term}),
+        }
+    }
+
+    pub fn map_annotations<B: Annotation>(self, f: &mut impl FnMut(A) -> B) -> Op<B> {
+        match self {
+            Op::Simple(simple) => Op::Simple(simple),
+            Op::Catch(t) => Op::Catch(t.map_annotations(f).into()),
+            Op::Ifz { then, else_ } => Op::Ifz {
+                then: then.map_annotations(f).into(),
+                else_: else_.map_annotations(f).into(),
+            }
         }
     }
 }
