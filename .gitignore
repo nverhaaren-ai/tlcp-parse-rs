@@ -1,2 +1,8 @@
 /target
 /Cargo.lock
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/

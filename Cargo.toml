@@ -1,0 +1,3 @@
+[workspace]
+members = ["tlcp", "tlcp-py"]
+resolver = "2"
