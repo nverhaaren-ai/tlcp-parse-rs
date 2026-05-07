@@ -1,3 +1,3 @@
 [submodule "examples/tlcp-examples"]
-	path = examples/tlcp-examples
+	path = tlcp/examples/tlcp-examples
 	url = git@github.com:nverhaaren/tlcp-examples.git
