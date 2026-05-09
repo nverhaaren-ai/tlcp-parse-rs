@@ -68,6 +68,7 @@ pub enum TypeError {
 // None indicates 'exception type' - i.e. exceptions prevent the type from being knowable
 pub type TypeCheckResult = Result<Option<TypeExpr>, TypeError>;
 
+#[derive(Debug, Clone)]
 pub struct ParsedExpr(Expr);
 
 fn unwrap_or_clone<T: Clone>(rc: Rc<T>) -> T {
